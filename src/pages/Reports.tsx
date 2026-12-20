@@ -14,7 +14,7 @@ import {
   statusOf,
   todayISO,
 } from "../types/billing";
-import { loadPriceList } from "../types/pricing";
+import { usePriceList } from "../services/priceList";
 import {
   DIAGNOSIS_SHARES,
   PRESETS,
@@ -82,6 +82,7 @@ export default function Reports() {
   const [preset, setPreset] = useState<Preset>("30d");
   const [{ from, to }, setRange] = useState(() => rangeForPreset("30d"));
   const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const { items: priceItems } = usePriceList();
   useEffect(() => {
     let live = true;
     billingApi
@@ -118,7 +119,7 @@ export default function Reports() {
 
   // ---------- Financial (from invoice records) ----------
   const financial = useMemo(() => {
-    const priceCategory = new Map(([] as any[]).map((p) => [p.name.toLowerCase(), p.category as string]));
+    const priceCategory = new Map(priceItems.map((p) => [p.name.toLowerCase(), p.category as string]));
 
     const invoicesInRange = invoices.filter((i) => i.date >= from && i.date <= to);
     const payments = invoicesInRange
@@ -150,7 +151,7 @@ export default function Reports() {
     const sortDesc = (m: Map<string, number>) => [...m.entries()].sort((a, b) => b[1] - a[1]);
 
     return {
-      invoices,
+      invoices: invoicesInRange,
       billed,
       collected,
       outstanding,
@@ -159,7 +160,7 @@ export default function Reports() {
       days: [...byDay.entries()].sort((a, b) => a[0].localeCompare(b[0])),
       owing,
     };
-  }, [from, to]);
+  }, [from, to, invoices, priceItems]);
 
   // ---------- Clinical (sample data) ----------
   const clinical = useMemo(() => {
