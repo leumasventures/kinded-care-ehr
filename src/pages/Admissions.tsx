@@ -103,6 +103,7 @@ function AdmitForm({
     if (!patient) return setError("Choose a registered patient. New patients must be registered first.");
     if (admissions.some((a) => a.status === "Admitted" && a.patientId === patient.id)) return setError(`${patient.name} is already admitted.`);
     if (!diagnosis.trim()) return setError("Enter the reason for admission / diagnosis.");
+    if (!doctor || doctor.trim().length < 2) return setError("Choose a doctor. Add doctors under the Doctors page first.");
     if (!bed) return setError("Choose a free bed.");
     if (date > todayISO()) return setError("Admission date can't be in the future.");
         onSave({
@@ -275,6 +276,46 @@ type ModalState =
   | { type: "discharge"; id: string }
   | null;
 
+
+/** Map API admission → page shape. */
+function fromApi(a: {
+  id: string;
+  patientId: string;
+  patientName?: string | null;
+  patient?: string;
+  doctorId?: string | null;
+  doctor?: string | null;
+  ward?: string | null;
+  bed?: string | null;
+  status: string;
+  admittedAt?: string;
+  admittedOn?: string;
+  dischargedAt?: string | null;
+  dischargedOn?: string;
+  reason?: string | null;
+  diagnosis?: string;
+  outcome?: string | null;
+  dischargeSummary?: string | null;
+  dischargeNotes?: string;
+}): Admission {
+  const admitted = (a.admittedAt || a.admittedOn || "").slice(0, 10);
+  const discharged = a.dischargedAt || a.dischargedOn;
+  return {
+    id: a.id,
+    patientId: a.patientId,
+    patient: a.patientName || a.patient || "",
+    ward: (a.ward || "General Ward") as WardName,
+    bed: a.bed || "",
+    admittedOn: admitted,
+    doctor: a.doctor || "",
+    diagnosis: a.reason || a.diagnosis || "",
+    status: a.status === "Discharged" ? "Discharged" : "Admitted",
+    dischargedOn: discharged ? String(discharged).slice(0, 10) : undefined,
+    outcome: (a.outcome as Outcome | undefined) || undefined,
+    dischargeNotes: a.dischargeSummary || a.dischargeNotes || undefined,
+  };
+}
+
 export default function Admissions() {
   const { can, user } = useAuth();
   const [summaryFor, setSummaryFor] = useState<Admission | null>(null);
@@ -289,7 +330,7 @@ export default function Admissions() {
     try {
       const list = await admissionsApi.list({ limit: 500 });
       // Map API shape to page shape where needed
-      setAdmissions(list as unknown as Admission[]);
+      setAdmissions((list || []).map((row) => fromApi(row as never)));
     } catch (e) {
       setLoadError(e instanceof ApiError ? e.message : "Could not load admissions.");
     } finally {
@@ -333,41 +374,84 @@ export default function Admissions() {
   const transferring = modal?.type === "transfer" ? admissions.find((a) => a.id === modal.id) : undefined;
   const discharging = modal?.type === "discharge" ? admissions.find((a) => a.id === modal.id) : undefined;
 
-  const admit = (a: Admission) => {
-    setAdmissions((prev) => [a, ...prev]);
-    setModal(null);
-  };
-
-  const transfer = (ward: WardName, bed: string) => {
-    if (!transferring) return;
-        setAdmissions((prev) => prev.map((a) => (a.id === transferring.id ? { ...a, ward, bed } : a)));
-    setModal(null);
-  };
-
-  const discharge = (date: string, outcome: Outcome, notes: string) => {
-    if (!discharging) return;
-        setAdmissions((prev) =>
-      prev.map((a) =>
-        a.id === discharging.id ? { ...a, status: "Discharged", dischargedOn: date, outcome, dischargeNotes: notes || undefined } : a
-      )
-    );
-    // Bed-days are billed on discharge: days x the ward's daily rate from the Price List.
-    const rate = rates[discharging.ward];
-    const person = readPatientCache().find((p) => p.id === discharging.patientId);
-    if (rate && person) {
-      const days = stayDays({ ...discharging, dischargedOn: date });
-      const r = addCharges(person, `adm:${discharging.id}`, [{ description: `${discharging.ward} bed, per day (${discharging.bed})`, qty: days, unitPrice: rate }], `${days} day stay, admission ${discharging.id}`);
-      if (r) {
-        setToast(`${formatNaira(r.amount)} bed charges added to invoice ${r.invoiceNumber}.`);
-        window.setTimeout(() => setToast(""), 4500);
+  const admit = async (a: Admission) => {
+    try {
+      if (!a.doctor || a.doctor.trim().length < 2) {
+        setLoadError("Choose a doctor from the directory. Add doctors under Doctors first.");
+        return;
       }
+      const { admission } = await admissionsApi.create({
+        patientId: a.patientId,
+        ward: a.ward,
+        bed: a.bed,
+        doctor: a.doctor,
+        diagnosis: a.diagnosis,
+        admittedOn: a.admittedOn,
+      });
+      setAdmissions((prev) => [fromApi(admission as never), ...prev]);
+      setModal(null);
+      setToast("Patient admitted.");
+      window.setTimeout(() => setToast(""), 3000);
+    } catch (e) {
+      setLoadError(e instanceof ApiError ? e.message : "Could not admit patient.");
     }
-    setModal(null);
-    setTab("discharged");
+  };
+
+  const transfer = async (ward: WardName, bed: string) => {
+    if (!transferring) return;
+    try {
+      const { admission } = await admissionsApi.transfer(transferring.id, { ward, bed });
+      setAdmissions((prev) => prev.map((x) => (x.id === transferring.id ? fromApi(admission as never) : x)));
+      setModal(null);
+      setToast("Patient transferred.");
+      window.setTimeout(() => setToast(""), 3000);
+    } catch (e) {
+      setLoadError(e instanceof ApiError ? e.message : "Could not transfer patient.");
+    }
+  };
+
+  const discharge = async (date: string, outcome: Outcome, notes: string) => {
+    if (!discharging) return;
+    try {
+      const { admission } = await admissionsApi.discharge(discharging.id, {
+        outcome,
+        notes: notes || undefined,
+        dischargedOn: date,
+      });
+      setAdmissions((prev) =>
+        prev.map((x) => (x.id === discharging.id ? fromApi(admission as never) : x))
+      );
+      // Bed-days are billed on discharge: days x the ward's daily rate from the Price List.
+      const rate = rates[discharging.ward];
+      const person = readPatientCache().find((x) => x.id === discharging.patientId);
+      if (rate && rate > 0 && person) {
+        const days = stayDays({ ...discharging, dischargedOn: date });
+        const r = addCharges(
+          person,
+          `admission:${discharging.id}`,
+          [{ description: `${discharging.ward} bed, per day (${discharging.bed})`, qty: days, unitPrice: rate }],
+          `${days} day stay, admission ${discharging.id}`
+        );
+        if (r) {
+          setToast(`${formatNaira(r.amount)} bed charges added to invoice ${r.invoiceNumber}.`);
+          window.setTimeout(() => setToast(""), 4500);
+        }
+      }
+      setModal(null);
+      setTab("discharged");
+    } catch (e) {
+      setLoadError(e instanceof ApiError ? e.message : "Could not discharge patient.");
+    }
   };
 
   return (
     <div className="space-y-6">
+      {loadError && (
+        <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+          {loadError}
+          <button type="button" className="ml-3 underline" onClick={() => setLoadError("")}>Dismiss</button>
+        </div>
+      )}
       {toast && <p role="status" className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-lg bg-slate-800 px-4 py-2 text-sm text-white shadow-lg">{toast}</p>}
       {/* Ward cards double as filters */}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">

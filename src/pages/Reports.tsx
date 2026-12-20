@@ -1,5 +1,9 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Download, Info } from "lucide-react";
+import { reportsApi } from "../services/report";
+import { billingApi } from "../services/billing";
+import type { Invoice } from "../types/billing";
+import { ApiError } from "../services/api";
 import {
   balanceOf,
   calcTotals,
@@ -72,9 +76,30 @@ function Notice({ children }: { children: ReactNode }) {
 }
 
 export default function Reports() {
+  const [apiNote, setApiNote] = useState("");
+  const [apiReport, setApiReport] = useState<unknown>(null);
   const [tab, setTab] = useState<Tab>("financial");
   const [preset, setPreset] = useState<Preset>("30d");
   const [{ from, to }, setRange] = useState(() => rangeForPreset("30d"));
+  const [invoices, setInvoices] = useState<Invoice[]>([]);
+  useEffect(() => {
+    let live = true;
+    billingApi
+      .list({ limit: 500 })
+      .then((list) => live && setInvoices((list || []) as unknown as Invoice[]))
+      .catch(() => live && setInvoices([]));
+    reportsApi
+      .revenue(from, to)
+      .then((r) => {
+        if (!live) return;
+        setApiReport(r);
+        setApiNote("");
+      })
+      .catch((e) => live && setApiNote(e instanceof ApiError ? e.message : "Could not load report from database."));
+    return () => {
+      live = false;
+    };
+  }, [from, to]);
 
   const choosePreset = (p: Exclude<Preset, "custom">) => {
     setPreset(p);
@@ -95,20 +120,20 @@ export default function Reports() {
   const financial = useMemo(() => {
     const priceCategory = new Map(([] as any[]).map((p) => [p.name.toLowerCase(), p.category as string]));
 
-    const invoices = ([] as any[]).filter((i) => i.date >= from && i.date <= to);
-    const payments = ([] as any[])
-      .flatMap((i) => i.payments.map((p) => ({ ...p, invoice: i })))
+    const invoicesInRange = invoices.filter((i) => i.date >= from && i.date <= to);
+    const payments = invoicesInRange
+      .flatMap((i) => (i.payments || []).map((p) => ({ ...p, invoice: i })))
       .filter((p) => p.date >= from && p.date <= to);
 
-    const billed = invoices.reduce((s, i) => s + calcTotals(i).total, 0);
+    const billed = invoicesInRange.reduce((s, i) => s + calcTotals(i).total, 0);
     const collected = payments.reduce((s, p) => s + p.amount, 0);
-    const outstanding = invoices.reduce((s, i) => s + balanceOf(i), 0);
+    const outstanding = invoicesInRange.reduce((s, i) => s + balanceOf(i), 0);
 
     const byMethod = new Map<string, number>();
     payments.forEach((p) => byMethod.set(p.method, (byMethod.get(p.method) ?? 0) + p.amount));
 
     const byCategory = new Map<string, number>();
-    invoices.forEach((i) =>
+    invoicesInRange.forEach((i) =>
       i.items.forEach((it) => {
         const cat = priceCategory.get(it.description.toLowerCase()) ?? "Other / custom items";
         byCategory.set(cat, (byCategory.get(cat) ?? 0) + it.qty * it.unitPrice);
@@ -118,7 +143,7 @@ export default function Reports() {
     const byDay = new Map<string, number>();
     payments.forEach((p) => byDay.set(p.date, (byDay.get(p.date) ?? 0) + p.amount));
 
-    const owing = invoices
+    const owing = invoicesInRange
       .filter((i) => balanceOf(i) > 0)
       .sort((a, b) => balanceOf(b) - balanceOf(a));
 
@@ -159,6 +184,15 @@ export default function Reports() {
   const exportCsv = () => {
     const stamp = `${from}_to_${to}`;
     if (tab === "financial") {
+      (async () => {
+        try {
+          const r = await reportsApi.revenue(from, to);
+          setApiReport(r);
+          setApiNote("Financial totals also refreshed from the database.");
+        } catch (e) {
+          setApiNote(e instanceof ApiError ? e.message : "Could not load report from database.");
+        }
+      })();
       downloadCsv(`financial-report_${stamp}.csv`, [
         ["Invoice", "Patient", "Date", "Due date", "Total (NGN)", "Paid (NGN)", "Balance (NGN)", "Status"],
         ...financial.invoices.map((i) => [

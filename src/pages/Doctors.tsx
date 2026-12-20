@@ -2,7 +2,7 @@ import { useState, type FormEvent, type ReactNode } from "react";
 import { Eye, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useEffect } from "react";
-import { staffApi } from "../services/staff";
+import { doctorsApi } from "../services/doctors";
 import { ApiError } from "../services/api";
 import Modal from "../components/billing/Modal";
 import { formatDate, todayISO } from "../types/billing";
@@ -135,18 +135,17 @@ export default function Doctors() {
   useEffect(() => {
     (async () => {
       try {
-        const staff = await staffApi.directory();
-        // Map staff directory to Doctor shape (directory is source of truth; schedule fields default empty)
-        setDoctors(staff.map((s) => ({
+        const profiles = await doctorsApi.list();
+        setDoctors(profiles.map((s) => ({
           id: s.id,
           name: s.name,
-          specialty: "General Medicine",
-          phone: "",
-          email: "",
-          days: [1, 2, 3, 4, 5],
-          start: "08:00",
-          end: "16:00",
-          status: "Available" as const,
+          specialty: s.specialty || "General Medicine",
+          phone: s.phone || "",
+          email: s.email || "",
+          days: s.days || [1, 2, 3, 4, 5],
+          start: s.start || "08:00",
+          end: s.end || "16:00",
+          status: ((s.status === "In Surgery" ? "Not Onseat" : s.status) as DoctorStatus) || "Available",
         })));
       } catch (e) {
         setLoadError(e instanceof ApiError ? e.message : "Could not load doctors.");
@@ -185,21 +184,64 @@ export default function Doctors() {
 
   const target = modal && modal.type !== "new" ? doctors.find((d) => d.id === modal.id) : undefined;
 
-  const save = (d: Doctor) => {
-    setDoctors((prev) => (prev.some((x) => x.id === d.id) ? prev.map((x) => (x.id === d.id ? d : x)) : [...prev, d]));
-    setModal(null);
+  const save = async (d: Doctor) => {
+    try {
+      const payload = {
+        name: d.name,
+        specialty: d.specialty,
+        phone: d.phone,
+        email: d.email,
+        days: d.days,
+        start: d.start,
+        end: d.end,
+        status: d.status === "Not Onseat" ? "In Surgery" : d.status || "Available",
+      };
+      if (d.id && doctors.some((x) => x.id === d.id)) {
+        const res = await doctorsApi.update(d.id, payload);
+        const doctor = (res as { doctor?: typeof d }).doctor ?? (res as unknown as Doctor);
+        setDoctors((prev) => prev.map((x) => (x.id === d.id ? { ...d, id: doctor.id, name: doctor.name } : x)));
+      } else {
+        const res = await doctorsApi.create(payload);
+        const doctor = (res as { doctor?: typeof d }).doctor ?? (res as unknown as Doctor);
+        setDoctors((prev) => [...prev, { ...d, id: doctor.id, name: doctor.name } as Doctor]);
+      }
+      setModal(null);
+    } catch (e) {
+      setLoadError(e instanceof ApiError ? e.message : "Could not save doctor.");
+    }
   };
 
-  const setDoctorStatus = (id: string, s: DoctorStatus) => setDoctors((prev) => prev.map((d) => (d.id === id ? { ...d, status: s } : d)));
+  const setDoctorStatus = async (id: string, s: DoctorStatus) => {
+    try {
+      const status = s === "Not Onseat" ? "In Surgery" : s;
+      await doctorsApi.setStatus(id, status);
+      setDoctors((prev) => prev.map((d) => (d.id === id ? { ...d, status: s } : d)));
+    } catch (e) {
+      setLoadError(e instanceof ApiError ? e.message : "Could not update status.");
+    }
+  };
 
-  const remove = (d: Doctor) => {
+  const remove = async (d: Doctor) => {
     const open = upcomingCount(d) + admitted(d).length;
     if (open > 0) return window.alert(`${d.name} still has ${open} upcoming appointment(s) or admitted patient(s). Reassign them first, or set the doctor On Leave instead.`);
-    if (window.confirm(`Remove ${d.name}?`)) setDoctors((prev) => prev.filter((x) => x.id !== d.id));
+    if (window.confirm(`Remove ${d.name}?`)) {
+      try {
+        await doctorsApi.remove(d.id);
+        setDoctors((prev) => prev.filter((x) => x.id !== d.id));
+      } catch (e) {
+        setLoadError(e instanceof ApiError ? e.message : "Could not remove doctor.");
+      }
+    }
   };
 
   return (
     <div className="space-y-4">
+      {loadError && (
+        <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+          {loadError}
+          <button type="button" className="ml-3 underline" onClick={() => setLoadError("")}>Dismiss</button>
+        </div>
+      )}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
         {stats.map((s) => (
           <div key={s.label} className="rounded-xl border border-slate-200 bg-white p-5">

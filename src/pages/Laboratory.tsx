@@ -43,8 +43,23 @@ const nextStep: Partial<Record<LabStatus, { label: string; to: LabStatus }>> = {
 const inputClass =
   "w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500";
 
-function NewOrderForm({ orders, onSave, onClose }: { orders: LabOrder[]; onSave: (o: LabOrder) => void; onClose: () => void }) {
-  const catalog = useMemo(() => (loadPriceList() ?? []).filter((p) => p.category === "Laboratory"), []);
+function NewOrderForm({ orders, onSave, onClose }: { orders: LabOrder[]; onSave: (o: LabOrder) => void | Promise<void>; onClose: () => void }) {
+  const [catalog, setCatalog] = useState<{ id: string; name: string; price: number }[]>([]);
+  const [catalogError, setCatalogError] = useState("");
+  useEffect(() => {
+    let live = true;
+    laboratoryApi
+      .tests()
+      .then((tests) => {
+        if (!live) return;
+        setCatalog((tests || []).map((t) => ({ id: String(t.id), name: t.name, price: Number(t.price) || 0 })));
+        if (!(tests || []).length) setCatalogError("No laboratory tests on the price list yet. Add items with category Laboratory under Price List.");
+      })
+      .catch((e) => live && setCatalogError(e instanceof ApiError ? e.message : "Could not load lab tests."));
+    return () => {
+      live = false;
+    };
+  }, []);
   const [patient, setPatient] = useState<Patient | null>(null);
   const { names } = useDoctors();
   const [requestedBy, setRequestedBy] = useState("");
@@ -131,6 +146,7 @@ function NewOrderForm({ orders, onSave, onClose }: { orders: LabOrder[]; onSave:
         <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-600">
           Total: <span className="font-semibold text-slate-800">{formatNaira(total)}</span> (prices from the Price List; add to the patient's invoice in Billing)
         </p>
+        {catalogError && <p className="text-sm text-amber-700">{catalogError}</p>}
         {error && <p className="text-sm text-rose-600">{error}</p>}
         <div className="flex justify-end gap-3">
           <button type="button" onClick={onClose} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50">
@@ -235,16 +251,34 @@ export default function Laboratory() {
 
   const target = modal && modal.type !== "new" ? orders.find((o) => o.id === modal.id) : undefined;
 
-  const setStatus = (id: string, status: LabStatus) => {
+  const setStatus = async (id: string, status: LabStatus) => {
+    try {
+      let order;
+      if (status === "Sample collected") order = (await laboratoryApi.collect(id)).order;
+      else if (status === "Cancelled") order = (await laboratoryApi.cancel(id, "Cancelled by lab")).order;
+      else {
+        // Intermediate UI statuses: optimistically update; collect/results/review are the API steps
         setOrders((prev) => prev.map((o) => (o.id === id ? { ...o, status } : o)));
+        return;
+      }
+      setOrders((prev) => prev.map((o) => (o.id === id ? ({ ...o, ...order, status: order.status as LabStatus } as LabOrder) : o)));
+    } catch (e) {
+      say(e instanceof ApiError ? e.message : "Could not update order.");
+    }
   };
 
-  const cancel = (o: LabOrder) => {
+  const cancel = async (o: LabOrder) => {
     if (!window.confirm(`Cancel lab order ${o.id} for ${o.patient}? Its charge will be taken off the invoice.`)) return;
-    setStatus(o.id, "Cancelled");
-    const r = removeCharges(o.patientId, `lab:${o.id}`, `lab order ${o.id} cancelled`);
-    if (r.removed > 0) say(`Order cancelled. ${formatNaira(r.amount)} taken off invoice ${r.invoiceNumber}.`);
-    else if (r.blocked > 0) say(`Order cancelled, but invoice ${r.invoiceNumber} is already paid. Adjust it in Billing.`);
+    try {
+      await laboratoryApi.cancel(o.id, "Cancelled by lab");
+      setOrders((prev) => prev.map((x) => (x.id === o.id ? { ...x, status: "Cancelled" as LabStatus } : x)));
+      const r = removeCharges(o.patientId, `lab:${o.id}`, `lab order ${o.id} cancelled`);
+      if (r.removed > 0) say(`Order cancelled. ${formatNaira(r.amount)} taken off invoice ${r.invoiceNumber}.`);
+      else if (r.blocked > 0) say(`Order cancelled, but invoice ${r.invoiceNumber} is already paid. Adjust it in Billing.`);
+      else say("Order cancelled.");
+    } catch (e) {
+      say(e instanceof ApiError ? e.message : "Could not cancel order.");
+    }
   };
 
   const say = (m: string) => {
@@ -252,13 +286,25 @@ export default function Laboratory() {
     window.setTimeout(() => setNote(""), 4500);
   };
 
-  const saveResults = (tests: LabTest[]) => {
+  const saveResults = async (tests: LabTest[]) => {
     if (!target) return;
-    const done: LabOrder = { ...target, tests, status: "Ready", reportedOn: target.reportedOn ?? todayISO() };
-    setOrders((prev) => prev.map((o) => (o.id === target.id ? done : o)));
-    postLabResultToChart(done, { name: user?.name ?? "Laboratory", role: user?.roleName ?? "" });
-    say(`Results saved and posted to ${target.patient}'s chart.`);
-    setModal(null);
+    try {
+      const payload = tests.map((t, i) => ({
+        testId: Number(t.id) || i + 1,
+        value: t.result || "",
+        unit: t.unit,
+        referenceRange: (t as { range?: string }).range,
+        flag: (t.flag as string) || "Normal",
+      }));
+      const { order } = await laboratoryApi.results(target.id, payload);
+      const done: LabOrder = { ...target, ...order, tests, status: "Ready", reportedOn: todayISO() } as LabOrder;
+      setOrders((prev) => prev.map((o) => (o.id === target.id ? done : o)));
+      postLabResultToChart(done, { name: user?.name ?? "Laboratory", role: user?.roleName ?? "" });
+      say(`Results saved and posted to ${target.patient}'s chart.`);
+      setModal(null);
+    } catch (e) {
+      say(e instanceof ApiError ? e.message : "Could not save results.");
+    }
   };
 
   return (
@@ -383,11 +429,23 @@ export default function Laboratory() {
       {modal?.type === "new" && (
         <NewOrderForm
           orders={orders}
-          onSave={(o) => {
-            setOrders((prev) => [o, ...prev]);
-            const r = chargeLabOrder(o);
-            say(r ? `${formatNaira(r.amount)} charged to invoice ${r.invoiceNumber}.` : "Order saved.");
-            setModal(null);
+          onSave={async (o) => {
+            try {
+              const priority = o.priority === "Urgent" ? "Urgent" : "Routine";
+              const { order } = await laboratoryApi.create({
+                patientId: o.patientId,
+                priority,
+                clinicalNotes: o.clinicalNote,
+                testIds: o.tests.map((t) => String(t.id)),
+              });
+              const saved = { ...o, ...order, id: order.id, patient: o.patient } as LabOrder;
+              setOrders((prev) => [saved, ...prev]);
+              const r = chargeLabOrder(saved);
+              say(r ? `${formatNaira(r.amount)} charged to invoice ${r.invoiceNumber}.` : "Order saved.");
+              setModal(null);
+            } catch (e) {
+              say(e instanceof ApiError ? e.message : "Could not create lab order.");
+            }
           }}
           onClose={() => setModal(null)}
         />

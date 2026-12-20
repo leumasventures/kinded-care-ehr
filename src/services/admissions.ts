@@ -18,22 +18,22 @@ export interface Admission {
 
 export interface AdmissionInput {
   patientId: string;
-  doctorId?: string;
-  ward?: string;
-  bed?: string;
-  reason?: string;
+  doctor: string;
+  ward: string;
+  bed: string;
+  diagnosis?: string;
+  admittedOn?: string;
 }
 
 export interface AdmissionUpdate {
-  doctorId?: string;
-  ward?: string;
-  bed?: string;
-  reason?: string;
+  ward: string;
+  bed: string;
 }
 
 export interface DischargeInput {
   outcome?: string;
-  dischargeSummary?: string;
+  notes?: string;
+  dischargedOn?: string;
 }
 
 export interface WardCensus {
@@ -63,11 +63,11 @@ function qs(f: AdmissionFilters) {
 export const admissionsApi = {
   list: async (f: AdmissionFilters = {}) =>
     (await api.get<{ admissions: Admission[] }>(`/admissions${qs(f)}`)).admissions,
-  census: async () => (await api.get<{ wards: WardCensus[] }>("/admissions/census")).wards,
+  census: async () => (await api.get<{ wards: WardCensus[] }>("/admissions/wards")).wards,
   get: async (id: string) => (await api.get<{ admission: Admission }>(`/admissions/${id}`)).admission,
   create: (data: AdmissionInput) => api.post<{ admission: Admission }>("/admissions", data),
-  update: (id: string, data: AdmissionUpdate) =>
-    api.put<{ admission: Admission }>(`/admissions/${id}`, data),
+  transfer: (id: string, data: AdmissionUpdate) =>
+    api.post<{ admission: Admission }>(`/admissions/${id}/transfer`, data),
   discharge: (id: string, data: DischargeInput = {}) =>
     api.post<{ admission: Admission }>(`/admissions/${id}/discharge`, data),
 };

@@ -401,6 +401,26 @@ function DispenseForm({
 
 type ModalState = { type: "add" } | { type: "dispense"; preset?: Preset } | { type: "receive"; sku: string } | { type: "count"; sku: string } | null;
 
+function mapDrug(raw: Record<string, unknown>): Drug {
+  const stock = Number(raw.stockQty ?? raw.stock ?? 0) || 0;
+  const price = Number(raw.unitPrice ?? raw.price ?? 0) || 0;
+  const id = String(raw.id ?? raw.sku ?? "");
+  const name = String(raw.name ?? "");
+  const strength = raw.strength ? String(raw.strength) : "";
+  const form = raw.form ? String(raw.form) : "";
+  const label = String(raw.label ?? [name, strength, form].filter(Boolean).join(" ")).trim() || name;
+  return {
+    sku: id,
+    name: label || name,
+    category: (raw.category as Drug["category"]) || "Consumables",
+    unit: String(raw.unit ?? "unit"),
+    stock,
+    reorderAt: Number(raw.reorderLevel ?? raw.reorderAt ?? 10) || 10,
+    price,
+    expiry: String(raw.expiry ?? "2099-12-31").slice(0, 10),
+  } as Drug;
+}
+
 export default function Pharmacy() {
   const { can, user } = useAuth();
   const [queueTick, setQueueTick] = useState(0);
@@ -416,9 +436,10 @@ export default function Pharmacy() {
           pharmacyApi.drugs({ limit: 500 }),
           pharmacyApi.prescriptions({ limit: 500 }),
         ]);
-        setDrugs(d as unknown as Drug[]);
-        // prescriptions replace local dispensing log when available
-        setLog(rx as unknown as Dispensing[]);
+        setDrugs((d || []).map((x) => mapDrug(x as unknown as Record<string, unknown>)));
+        // prescriptions are a separate queue; keep dispensing log empty until dispensed via API
+        setLog([]);
+        void rx;
       } catch (e) {
         setLoadError(e instanceof ApiError ? e.message : "Could not load pharmacy data.");
       } finally { setLoading(false); }
@@ -432,7 +453,12 @@ export default function Pharmacy() {
 
   // Selling prices come from the Price List when the drug name matches.
   const priceMap = useMemo(() => new Map((loadPriceList() ?? []).map((p) => [p.name.toLowerCase(), p.price])), []);
-  const priceOf = (d: Drug) => priceMap.get(d.name.toLowerCase()) ?? d.price;
+  const priceOf = (d: Drug) => {
+    const fromList = priceMap.get(d.name.toLowerCase());
+    if (typeof fromList === "number" && Number.isFinite(fromList)) return fromList;
+    const p = Number(d.price);
+    return Number.isFinite(p) ? p : 0;
+  };
 
   const lowCount = drugs.filter((d) => isLow(d) || isOut(d)).length;
   const expiryCount = drugs.filter((d) => isExpired(d) || isExpiringSoon(d)).length;
@@ -448,7 +474,7 @@ export default function Pharmacy() {
     })
     .filter((d) => {
       const q = query.trim().toLowerCase();
-      return !q || d.name.toLowerCase().includes(q) || d.sku.toLowerCase().includes(q);
+      return !q || d.name.toLowerCase().includes(q) || String(d.sku || "").toLowerCase().includes(q);
     });
 
   const target = modal && (modal.type === "receive" || modal.type === "count") ? drugs.find((d) => d.sku === modal.sku) : undefined;
@@ -493,26 +519,53 @@ export default function Pharmacy() {
     setTab("log");
   };
 
-  const receive = (qty: number, expiry: string, d: ReceiveDetails) => {
+  const receive = async (qty: number, expiry: string, d: ReceiveDetails) => {
     if (!target) return;
-    const receipt: StockReceipt = { id: uid(), date: todayISO(), sku: target.sku, drug: target.name, qty, expiry, ...d, receivedBy: user?.name ?? "Pharmacy", createdAt: Date.now() };
-        saveReceipts([...loadReceipts(), receipt]);
-    logAudit({ action: "Update", module: "Pharmacy", summary: `Received ${qty} ${target.unit} of ${target.name}${d.supplier ? ` from ${d.supplier}` : ""}${d.batch ? `, batch ${d.batch}` : ""}` });
-    // Expiry tracks whichever batch expires first.
-    setDrugs((prev) =>
-      prev.map((d) =>
-        d.sku === target.sku
-          ? { ...d, stock: d.stock + qty, expiry: d.stock > 0 && !isExpired(d) && d.expiry < expiry ? d.expiry : expiry }
-          : d
-      )
-    );
-    setModal(null);
+    try {
+      const id = String((target as { id?: string }).id || target.sku);
+      const { drug } = await pharmacyApi.stock(id, {
+        delta: qty,
+        reason: `Delivery${d.supplier ? ` from ${d.supplier}` : ""}${d.batch ? `, batch ${d.batch}` : ""}${expiry ? `, exp ${expiry}` : ""}`,
+      });
+      setDrugs((prev) =>
+        prev.map((x) =>
+          (x.sku === target.sku || (x as { id?: string }).id === id)
+            ? { ...x, ...drug, stock: (drug as { stockQty?: number; stock?: number }).stockQty ?? (drug as { stock?: number }).stock ?? x.stock + qty }
+            : x
+        )
+      );
+      setModal(null);
+      setToast("Stock received and saved.");
+      window.setTimeout(() => setToast(""), 3000);
+    } catch (e) {
+      alert(e instanceof ApiError ? e.message : "Could not update stock.");
+    }
   };
 
-  const recount = (qty: number) => {
+  const recount = async (qty: number) => {
     if (!target) return;
-    setDrugs((prev) => prev.map((d) => (d.sku === target.sku ? { ...d, stock: qty } : d)));
-    setModal(null);
+    try {
+      const id = String((target as { id?: string }).id || target.sku);
+      const current = Number(target.stock) || 0;
+      const delta = qty - current;
+      if (delta === 0) {
+        setModal(null);
+        return;
+      }
+      const { drug } = await pharmacyApi.stock(id, { delta, reason: "Stock count adjustment" });
+      setDrugs((prev) =>
+        prev.map((x) =>
+          (x.sku === target.sku || (x as { id?: string }).id === id)
+            ? { ...x, ...drug, stock: (drug as { stockQty?: number; stock?: number }).stockQty ?? qty }
+            : x
+        )
+      );
+      setModal(null);
+      setToast("Stock count saved.");
+      window.setTimeout(() => setToast(""), 3000);
+    } catch (e) {
+      alert(e instanceof ApiError ? e.message : "Could not update stock.");
+    }
   };
 
   const remove = (d: Drug) => {
@@ -736,8 +789,21 @@ export default function Pharmacy() {
       {modal?.type === "add" && (
         <DrugForm
           drugs={drugs}
-          onSave={(d) => {
-            setDrugs((prev) => [...prev, d]);
+          onSave={async (d) => {
+            try {
+              const { drug } = await pharmacyApi.addDrug({
+                name: d.name,
+                form: (d as { form?: string }).form,
+                strength: (d as { strength?: string }).strength,
+                unitPrice: Number(d.price) || 0,
+                stockQty: Number(d.stock) || 0,
+                reorderLevel: Number(d.reorderAt) || 10,
+              });
+              setDrugs((prev) => [...prev, { ...d, ...drug, id: (drug as { id?: string }).id || d.sku } as Drug]);
+            } catch (e) {
+              alert(e instanceof ApiError ? e.message : "Could not save drug.");
+              return;
+            }
             setModal(null);
           }}
           onClose={() => setModal(null)}

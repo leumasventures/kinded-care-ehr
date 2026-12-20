@@ -88,6 +88,7 @@ function AppointmentForm({
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!patient) return setError("Choose a registered patient. New patients must be registered first.");
+    if (!doctor || doctor.trim().length < 2) return setError("Choose a doctor from the list. Add doctors under the Doctors page first.");
     if (date < today) return setError("Choose today or a future date.");
     if (!time) return setError("No free slots for this doctor on that day. Pick another date or doctor.");
     if (isBooked(appointments, doctor, date, time, appointment?.id)) return setError("That slot has just been taken.");

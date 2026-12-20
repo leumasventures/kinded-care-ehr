@@ -11,8 +11,6 @@ import {
   fmtDay,
   fmtLongDay,
   isOnDutyNow,
-  loadRoster,
-  saveRoster,
   shiftOf,
   shiftTimes,
   shiftWindow,
@@ -63,7 +61,11 @@ export default function DutyRoster() {
     (async () => {
       try {
         const list = await dutyRosterApi.list({ limit: 500 });
-        setEntries(list as unknown as RosterEntry[]);
+        setEntries(list.map((r) => ({
+          id: r.id, staffId: r.staffId, staffName: r.staff, staffRole: "",
+          date: r.date, shift: r.shift as ShiftId, unit: r.department ?? "—",
+          note: r.notes ?? "", createdBy: "", createdAt: 0,
+        } as RosterEntry)));
       } catch (e) {
         setLoadError(e instanceof ApiError ? e.message : "Could not load roster.");
       } finally { setLoading(false); }
@@ -102,30 +104,52 @@ export default function DutyRoster() {
     window.setTimeout(() => setNotice(""), 3500);
   };
 
-  const commit = (next: RosterEntry[]) => {
+  const commit = async (next: RosterEntry[]) => {
     const d = diffById(entries, next, (a, b) => JSON.stringify(a) === JSON.stringify(b));
     const describe = (x: RosterEntry) => `${x.staffName}, ${fmtDay(x.date)}: ${x.shift}${x.unit !== "—" ? ` (${x.unit})` : ""}`;
-    if (d.created.length === 1) logAudit({ action: "Create", module: "Duty roster", summary: `Rostered ${describe(d.created[0])}` });
-    else if (d.created.length > 1) logAudit({ action: "Create", module: "Duty roster", summary: `Assigned ${d.created.length} shifts to ${new Set(d.created.map((x) => x.staffId)).size} staff`, detail: d.created.slice(0, 15).map(describe).join("\n") });
-    d.updated.forEach((x) => logAudit({ action: "Update", module: "Duty roster", summary: `Changed shift: ${describe(x)}` }));
-    if (d.deleted.length === 1) logAudit({ action: "Delete", module: "Duty roster", summary: `Removed shift ${describe(d.deleted[0])}` });
-    else if (d.deleted.length > 1) logAudit({ action: "Delete", module: "Duty roster", summary: `Removed ${d.deleted.length} shifts` });
-    setEntries(next);
-    // TODO: POST/PUT/DELETE /roster via a services/ call
-    saveRoster(next);
+    const payload = (x: RosterEntry) => ({ staffId: x.staffId, date: x.date, shift: x.shift, department: x.unit === "—" ? undefined : x.unit, notes: x.note || undefined });
+    try {
+      await Promise.all([
+        ...d.created.map((x) => dutyRosterApi.create(payload(x))),
+        ...d.updated.map((x) => {
+          const before = entries.find((old) => old.id === x.id);
+          if (before && before.staffId !== x.staffId) {
+            return dutyRosterApi.remove(x.id).then(() => dutyRosterApi.create(payload(x)));
+          }
+          return dutyRosterApi.update(x.id, { date: x.date, shift: x.shift, department: x.unit === "—" ? "" : x.unit, notes: x.note });
+        }),
+        ...d.deleted.map((x) => dutyRosterApi.remove(x.id)),
+      ]);
+      setEntries(next);
+      if (d.created.length === 1) logAudit({ action: "Create", module: "Duty roster", summary: `Rostered ${describe(d.created[0])}` });
+      else if (d.created.length > 1) logAudit({ action: "Create", module: "Duty roster", summary: `Assigned ${d.created.length} shifts to ${new Set(d.created.map((x) => x.staffId)).size} staff`, detail: d.created.slice(0, 15).map(describe).join("\n") });
+      d.updated.forEach((x) => logAudit({ action: "Update", module: "Duty roster", summary: `Changed shift: ${describe(x)}` }));
+      if (d.deleted.length) logAudit({ action: "Delete", module: "Duty roster", summary: `Removed ${d.deleted.length} shift${d.deleted.length === 1 ? "" : "s"}` });
+      setLoadError("");
+      return true;
+    } catch (e) {
+      setLoadError(e instanceof ApiError ? e.message : "Could not save roster changes to the database.");
+      return false;
+    }
   };
 
-  const save = (created: RosterEntry[], replaceId?: string) => {
-    commit(replaceId ? entries.map((e) => (e.id === replaceId ? created[0] : e)) : [...entries, ...created]);
+  const save = async (created: RosterEntry[], replaceId?: string) => {
+    const ok = await commit(replaceId ? entries.map((e) => (e.id === replaceId ? created[0] : e)) : [...entries, ...created]);
+    if (!ok) return;
     setForm(null);
-    flash(created.length === 1 ? "Shift saved." : `${created.length} shifts assigned.`);
+    flash(created.length === 1 ? "Shift saved to the database." : `${created.length} shifts assigned.`);
+    void dutyRosterApi.list({ limit: 500 }).then((list) => setEntries(list.map((r) => ({
+      id: r.id, staffId: r.staffId, staffName: r.staff, staffRole: "", date: r.date,
+      shift: r.shift as ShiftId, unit: r.department ?? "—", note: r.notes ?? "", createdBy: "", createdAt: 0,
+    } as RosterEntry))));
   };
 
-  const remove = (entry: RosterEntry) => {
+  const remove = async (entry: RosterEntry) => {
     if (!window.confirm(`Remove ${entry.staffName}'s ${entry.shift} shift on ${fmtDay(entry.date)}?`)) return;
-    commit(entries.filter((e) => e.id !== entry.id));
+    const ok = await commit(entries.filter((e) => e.id !== entry.id));
+    if (!ok) return;
     setForm(null);
-    flash("Shift removed.");
+    flash("Shift removed from the database.");
   };
 
   const copyPreviousWeek = () => {

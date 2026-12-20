@@ -51,10 +51,10 @@ export interface Dispensing {
 
 export const EXPIRY_WARNING_DAYS = 90;
 
-export const isLow = (d: Drug) => d.stock > 0 && d.stock <= d.reorderAt;
-export const isOut = (d: Drug) => d.stock <= 0;
-export const isExpired = (d: Drug) => d.expiry < todayISO();
-export const isExpiringSoon = (d: Drug) => !isExpired(d) && d.expiry <= addDaysISO(todayISO(), EXPIRY_WARNING_DAYS);
+export const isLow = (d: Drug) => Number(d.stock) > 0 && Number(d.stock) <= Number(d.reorderAt);
+export const isOut = (d: Drug) => Number(d.stock) <= 0;
+export const isExpired = (d: Drug) => !!d.expiry && d.expiry < todayISO();
+export const isExpiringSoon = (d: Drug) => !!d.expiry && !isExpired(d) && d.expiry <= addDaysISO(todayISO(), EXPIRY_WARNING_DAYS);
 
 export function nextSku(list: Drug[]) {
   const max = list.reduce((m, d) => Math.max(m, parseInt(d.sku.replace(/\D/g, ""), 10) || 0), 0);

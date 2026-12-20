@@ -7,7 +7,9 @@ export interface LabTest {
   result?: string | null;
   unit?: string | null;
   referenceRange?: string | null;
+  range?: string | null;
   flag?: string | null;
+  price?: number;
 }
 
 export interface LabOrder {
@@ -21,11 +23,16 @@ export interface LabOrder {
   tests: LabTest[];
   orderedBy?: string;
   orderedAt?: string;
+  date?: string;
+  requestedBy?: string;
+  clinicalNote?: string;
+  clinicalNotes?: string;
   collectedAt?: string | null;
   resultedAt?: string | null;
   reviewedAt?: string | null;
   critical?: boolean;
   notes?: string | null;
+  reportedOn?: string;
 }
 
 export interface LabCatalogItem {
@@ -39,9 +46,16 @@ export interface LabCatalogItem {
 export interface LabOrderInput {
   patientId: string;
   priority?: string;
-  testIds?: string[];
-  tests?: string[];
-  notes?: string;
+  clinicalNotes?: string;
+  testIds: string[];
+}
+
+export interface LabResultRow {
+  testId: number | string;
+  value: string;
+  unit?: string;
+  referenceRange?: string;
+  flag: string;
 }
 
 export interface LabFilters {
@@ -67,12 +81,12 @@ function qs(f: LabFilters) {
 
 export const laboratoryApi = {
   list: async (f: LabFilters = {}) =>
-    (await api.get<{ orders: LabOrder[] }>(`/laboratory${qs(f)}`)).orders,
-  tests: async () => (await api.get<{ tests: LabCatalogItem[] }>("/laboratory/tests")).tests,
+    (await api.get<{ orders: LabOrder[] }>(`/laboratory${qs(f)}`)).orders ?? [],
+  tests: async () => (await api.get<{ tests: LabCatalogItem[] }>("/laboratory/tests")).tests ?? [],
   get: async (id: string) => (await api.get<{ order: LabOrder }>(`/laboratory/${id}`)).order,
   create: (data: LabOrderInput) => api.post<{ order: LabOrder; charged?: unknown }>("/laboratory", data),
   collect: (id: string) => api.post<{ order: LabOrder }>(`/laboratory/${id}/collect`, {}),
-  results: (id: string, results: { testId: string; result: string; unit?: string; referenceRange?: string; flag?: string }[]) =>
+  results: (id: string, results: LabResultRow[]) =>
     api.post<{ order: LabOrder; critical?: boolean }>(`/laboratory/${id}/results`, { results }),
   review: (id: string) => api.post<{ order: LabOrder }>(`/laboratory/${id}/review`, {}),
   cancel: (id: string, reason: string) =>

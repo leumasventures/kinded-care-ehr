@@ -74,9 +74,9 @@ function qs(f: InvoiceFilters) {
 export const billingApi = {
   list: async (f: InvoiceFilters = {}) =>
     (await api.get<{ invoices: Invoice[] }>(`/billing${qs(f)}`)).invoices,
-  get: async (id: string) => (await api.get<{ invoice: Invoice }>(`/billing/${id}`)).invoice,
+  get: async (id: string) => (await api.get<{ invoice: Invoice }>(`/billing/invoices/${id}`)).invoice,
   methods: async () => (await api.get<{ methods: string[] }>("/billing/methods")).methods,
-  create: (data: InvoiceInput) => api.post<{ invoice: Invoice }>("/billing", data),
+  create: (data: InvoiceInput) => api.post<{ invoice: Invoice }>("/billing/invoices", data),
   pay: (id: string, data: PaymentInput) =>
-    api.post<{ invoice: Invoice }>(`/billing/${id}/payments`, data),
+    api.post<{ invoice: Invoice }>(`/billing/invoices/${id}/payments`, data),
 };

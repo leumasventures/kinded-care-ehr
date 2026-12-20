@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useAuth } from "../context/AuthContext";
+import { settingsApi } from "../services/settings";
+import { ApiError } from "../services/api";
 import { logAudit } from "../services/audit";
 import BackupPanel from "../components/settings/BackupPanel";
 import { DEFAULT_SETTINGS, clearSavedSettings, loadSettings, saveSettings, type AppSettings } from "../types/settings";
@@ -36,6 +38,21 @@ export default function Settings() {
   const canEdit = can("Settings", "edit");
 
   const [saved, setSavedSettings] = useState<AppSettings>(loadSettings);
+  useEffect(() => {
+    let live = true;
+    settingsApi
+      .get()
+      .then((s) => {
+        if (!live) return;
+        setForm(s as AppSettings);
+        setSavedSettings(s as AppSettings);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, []);
+
   const [form, setForm] = useState<AppSettings>(saved);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -69,7 +86,7 @@ export default function Settings() {
     return "";
   };
 
-  const onSubmit = (e: FormEvent) => {
+  const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!canEdit) return;
     const problem = validate();
@@ -92,6 +109,23 @@ export default function Settings() {
       (clean.sessionTimeoutMins !== saved.sessionTimeoutMins || clean.minPasswordLength !== saved.minPasswordLength) && "security",
     ].filter(Boolean);
     logAudit({ action: changed.includes("security") ? "Security" : "Update", module: "Settings", summary: "Updated settings", detail: changed.length ? `Changed: ${changed.join(", ")}` : undefined });
+    try {
+      const res = await settingsApi.update(clean);
+      const raw = (res as { settings?: typeof clean }).settings ?? (res as unknown as typeof clean);
+      const settings = {
+        ...DEFAULT_SETTINGS,
+        ...raw,
+        hospital: { ...DEFAULT_SETTINGS.hospital, ...(raw as typeof clean)?.hospital },
+        notify: { ...DEFAULT_SETTINGS.notify, ...(raw as typeof clean)?.notify },
+      };
+      setSavedSettings(settings);
+      setForm(settings);
+      flash("Settings saved to the database.");
+      return;
+    } catch (e) {
+      flash(e instanceof ApiError ? e.message : "Could not save settings.");
+      return;
+    }
     saveSettings(clean);
     setSavedSettings(clean);
     setForm(clean);

@@ -152,20 +152,33 @@ export default function Billing() {
   const viewing = invoices.find((i) => i.id === viewingId) ?? null;
   const paying = invoices.find((i) => i.id === payingId) ?? null;
 
-  const addInvoice = (inv: Invoice) => {
-    setInvoices((prev) => [inv, ...prev]);
-    setCreating(false);
-    setViewingId(inv.id); // open the printable invoice straight away
+  const addInvoice = async (inv: Invoice) => {
+    try {
+      const { invoice } = await billingApi.create({
+        patientId: inv.patientId,
+        items: inv.items.map(({ description, qty, unitPrice }) => ({ description, qty, unitPrice })),
+        discount: inv.discount,
+        vatRate: inv.vatRate,
+        dueDate: inv.dueDate,
+        notes: inv.notes,
+      });
+      setInvoices((prev) => [invoice as unknown as Invoice, ...prev]);
+      setCreating(false);
+      setViewingId(invoice.id);
+    } catch (e) {
+      setLoadError(e instanceof ApiError ? e.message : "Could not save invoice.");
+    }
   };
 
-  const addPayment = (amount: number, method: PaymentMethod, date: string, reference?: string) => {
+  const addPayment = async (amount: number, method: PaymentMethod, date: string, reference?: string) => {
     if (!paying) return;
-        setInvoices((prev) =>
-      prev.map((i) =>
-        i.id === paying.id ? { ...i, payments: [...i.payments, { id: uid(), amount, method, date, reference }] } : i
-      )
-    );
-    setPayingId(null);
+    try {
+      const { invoice } = await billingApi.pay(paying.id, { amount, method, date, reference });
+      setInvoices((prev) => prev.map((i) => (i.id === paying.id ? invoice as unknown as Invoice : i)));
+      setPayingId(null);
+    } catch (e) {
+      setLoadError(e instanceof ApiError ? e.message : "Could not record payment.");
+    }
   };
 
   const cards = [

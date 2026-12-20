@@ -114,7 +114,7 @@ export function statusOf(inv: Invoice): InvoiceStatus {
 
 export function nextInvoiceNumber(invoices: Invoice[]) {
   const max = invoices.reduce((m, i) => {
-    const n = parseInt(i.number.replace(/\D/g, ""), 10);
+    const n = parseInt(String(i.number ?? "").replace(/\D/g, ""), 10);
     return Number.isFinite(n) && n > m ? n : m;
   }, 1000);
   return `INV-${max + 1}`;
