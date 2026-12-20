@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Download, Info } from "lucide-react";
 import { reportsApi } from "../services/report";
 import { billingApi } from "../services/billing";
+import { usePriceList } from "../services/priceList";
 import type { Invoice } from "../types/billing";
 import { ApiError } from "../services/api";
 import {
@@ -10,21 +11,48 @@ import {
   formatDate,
   formatNaira,
   paidTotal,
-  loadInvoices,
   statusOf,
   todayISO,
 } from "../types/billing";
-import { usePriceList } from "../services/priceList";
-import {
-  DIAGNOSIS_SHARES,
-  PRESETS,
-  buildClinicalData,
-  downloadCsv,
-  rangeForPreset,
-  type Preset,
-} from "../types/reports";
+import { PRESETS, downloadCsv, rangeForPreset, type Preset } from "../types/reports";
 
 type Tab = "financial" | "clinical";
+
+type Counts = Record<string, number>;
+interface AdmissionsReport {
+  admitted: number;
+  discharged: number;
+  averageStayDays: number | null;
+  inHospitalNow: number;
+  admittedByWard: { ward: string; admitted: number }[];
+  outcomes: { outcome: string; patients: number }[];
+}
+interface AppointmentsReport {
+  total: number;
+  byStatus: Counts;
+  byDoctor: { doctor: string; total: number; byStatus: Counts }[];
+  byDay: { day: string; appointments: number }[];
+}
+interface LabReport {
+  byStatus: Counts;
+  byPriority: Counts;
+  averageMinutes: { orderToResult: number | null; collectionToResult: number | null };
+  ordersWithCriticalResult: number;
+  topTests: { code: string; test: string; ordered: number }[];
+}
+interface PharmacyReport {
+  dispensed: { drug: string; quantity: number; value: number }[];
+  totalValue: number;
+  lowStock: { drug: string; inStock: number; reorderLevel: number }[];
+}
+interface Clinical {
+  admissions: AdmissionsReport;
+  appointments: AppointmentsReport;
+  lab: LabReport;
+  pharmacy: PharmacyReport;
+}
+
+const fmtMins = (v: number | null) => (v == null ? "—" : v >= 60 ? `${Math.floor(v / 60)}h ${v % 60}m` : `${v} min`);
 
 const inputClass =
   "rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500";
@@ -83,6 +111,7 @@ export default function Reports() {
   const [{ from, to }, setRange] = useState(() => rangeForPreset("30d"));
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const { items: priceItems } = usePriceList();
+
   useEffect(() => {
     let live = true;
     billingApi
@@ -101,6 +130,37 @@ export default function Reports() {
       live = false;
     };
   }, [from, to]);
+
+  // ---------- Clinical (from the database) ----------
+  const [clinical, setClinical] = useState<Clinical | null>(null);
+  const [clinicalLoading, setClinicalLoading] = useState(false);
+  const [clinicalError, setClinicalError] = useState("");
+  useEffect(() => {
+    if (tab !== "clinical") return;
+    let live = true;
+    setClinicalLoading(true);
+    setClinicalError("");
+    Promise.all([
+      reportsApi.admissions(from, to),
+      reportsApi.appointments(from, to),
+      reportsApi.laboratory(from, to),
+      reportsApi.pharmacy(from, to),
+    ])
+      .then(([admissions, appointments, lab, pharmacy]) => {
+        if (!live) return;
+        setClinical({
+          admissions: admissions as AdmissionsReport,
+          appointments: appointments as AppointmentsReport,
+          lab: lab as LabReport,
+          pharmacy: pharmacy as PharmacyReport,
+        });
+      })
+      .catch((e) => live && setClinicalError(e instanceof ApiError ? e.message : "Could not load clinical activity."))
+      .finally(() => live && setClinicalLoading(false));
+    return () => {
+      live = false;
+    };
+  }, [tab, from, to]);
 
   const choosePreset = (p: Exclude<Preset, "custom">) => {
     setPreset(p);
@@ -162,26 +222,6 @@ export default function Reports() {
     };
   }, [from, to, invoices, priceItems]);
 
-  // ---------- Clinical (sample data) ----------
-  const clinical = useMemo(() => {
-    const days = buildClinicalData().filter((d) => d.date >= from && d.date <= to);
-    const sum = (k: "visits" | "newPatients" | "appointments" | "completed" | "cancelled" | "admissions" | "discharges" | "labTests") =>
-      days.reduce((s, d) => s + d[k], 0);
-    const visits = sum("visits");
-    return {
-      days,
-      visits,
-      newPatients: sum("newPatients"),
-      appointments: sum("appointments"),
-      completed: sum("completed"),
-      cancelled: sum("cancelled"),
-      admissions: sum("admissions"),
-      discharges: sum("discharges"),
-      labTests: sum("labTests"),
-      diagnoses: DIAGNOSIS_SHARES.map(([name, share]) => [name, Math.round(visits * share)] as [string, number]),
-    };
-  }, [from, to]);
-
   const exportCsv = () => {
     const stamp = `${from}_to_${to}`;
     if (tab === "financial") {
@@ -207,26 +247,32 @@ export default function Reports() {
           statusOf(i),
         ]),
       ]);
-    } else {
-      downloadCsv(`clinical-report_${stamp}.csv`, [
-        ["Date", "Visits", "New patients", "Appointments", "Completed", "Cancelled", "Admissions", "Discharges", "Lab tests"],
-        ...clinical.days.map((d) => [
-          d.date,
-          d.visits,
-          d.newPatients,
-          d.appointments,
-          d.completed,
-          d.cancelled,
-          d.admissions,
-          d.discharges,
-          d.labTests,
-        ]),
-      ]);
+    } else if (clinical) {
+      const rows: (string | number)[][] = [["Section", "Item", "Value"]];
+      const add = (s: string, i: string, v: string | number) => rows.push([s, i, v]);
+      add("Appointments", "Total", clinical.appointments.total);
+      Object.entries(clinical.appointments.byStatus).forEach(([k, v]) => add("Appointments by status", k, v));
+      clinical.appointments.byDoctor.forEach((d) => add("Appointments by doctor", d.doctor, d.total));
+      clinical.appointments.byDay.forEach((d) => add("Appointments by day", d.day, d.appointments));
+      add("Admissions", "Admitted", clinical.admissions.admitted);
+      add("Admissions", "Discharged", clinical.admissions.discharged);
+      add("Admissions", "Average stay (days)", clinical.admissions.averageStayDays ?? "");
+      add("Admissions", "In hospital now", clinical.admissions.inHospitalNow);
+      clinical.admissions.admittedByWard.forEach((w) => add("Admitted by ward", w.ward, w.admitted));
+      clinical.admissions.outcomes.forEach((o) => add("Discharge outcomes", o.outcome, o.patients));
+      Object.entries(clinical.lab.byStatus).forEach(([k, v]) => add("Lab orders by status", k, v));
+      add("Laboratory", "Orders with a critical result", clinical.lab.ordersWithCriticalResult);
+      clinical.lab.topTests.forEach((t) => add("Top lab tests", t.test, t.ordered));
+      clinical.pharmacy.dispensed.forEach((d) => add("Pharmacy dispensed (qty)", d.drug, d.quantity));
+      add("Pharmacy", "Total dispensed value (NGN)", clinical.pharmacy.totalValue);
+      clinical.pharmacy.lowStock.forEach((d) => add("Pharmacy low stock", d.drug, d.inStock));
+      downloadCsv(`clinical-report_${stamp}.csv`, rows);
     }
   };
 
   const maxDay = Math.max(0, ...financial.days.map(([, v]) => v));
-  const maxVisits = Math.max(0, ...clinical.days.map((d) => d.visits));
+  const maxApptDay = Math.max(0, ...(clinical?.appointments.byDay ?? []).map((d) => d.appointments));
+  const labOrders = clinical ? Object.values(clinical.lab.byStatus).reduce((s, v) => s + v, 0) : 0;
 
   return (
     <div className="space-y-6">
@@ -363,73 +409,193 @@ export default function Reports() {
             )}
           </Section>
         </>
+      ) : clinicalLoading ? (
+        <p className="py-10 text-center text-sm text-slate-400">Loading clinical activity…</p>
+      ) : clinicalError || !clinical ? (
+        <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+          {clinicalError || "Could not load clinical activity."}
+        </div>
       ) : (
         <>
-          <Notice>
-            Clinical figures are sample data until the app is connected to the backend. The layout and filters are final.
-          </Notice>
+          <Notice>Live figures from the appointment, admission, laboratory and pharmacy records for this period.</Notice>
 
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <StatCard label="Patient visits" value={clinical.visits.toLocaleString()} />
-            <StatCard label="New patients" value={clinical.newPatients.toLocaleString()} />
-            <StatCard label="Admissions" value={clinical.admissions.toLocaleString()} />
-            <StatCard label="Lab tests" value={clinical.labTests.toLocaleString()} />
+            <StatCard label="Appointments" value={clinical.appointments.total.toLocaleString()} />
+            <StatCard label="Admissions" value={clinical.admissions.admitted.toLocaleString()} />
+            <StatCard label="Discharges" value={clinical.admissions.discharged.toLocaleString()} />
+            <StatCard label="Lab orders" value={labOrders.toLocaleString()} />
           </div>
 
-          <Section title="Daily patient visits">
-            {clinical.days.length === 0 ? (
+          <Section title="Daily appointments">
+            {clinical.appointments.byDay.length === 0 ? (
               <Empty />
             ) : (
               <>
                 <div className="flex h-40 items-end gap-px">
-                  {clinical.days.map((d) => (
+                  {clinical.appointments.byDay.map((d) => (
                     <div
-                      key={d.date}
-                      title={`${formatDate(d.date)}: ${d.visits} visits`}
+                      key={d.day}
+                      title={`${formatDate(d.day)}: ${d.appointments} appointments`}
                       className="min-w-px flex-1 rounded-t bg-blue-500 hover:bg-blue-700"
-                      style={{ height: `${maxVisits ? Math.max(3, (d.visits / maxVisits) * 100) : 0}%` }}
+                      style={{ height: `${maxApptDay ? Math.max(3, (d.appointments / maxApptDay) * 100) : 0}%` }}
                     />
                   ))}
                 </div>
                 <div className="mt-2 flex justify-between text-xs text-slate-400">
-                  <span>{formatDate(clinical.days[0].date)}</span>
-                  <span>{formatDate(clinical.days[clinical.days.length - 1].date)}</span>
+                  <span>{formatDate(clinical.appointments.byDay[0].day)}</span>
+                  <span>{formatDate(clinical.appointments.byDay[clinical.appointments.byDay.length - 1].day)}</span>
                 </div>
               </>
             )}
           </Section>
 
           <div className="grid gap-6 lg:grid-cols-2">
-            <Section title="Appointments">
-              {clinical.appointments === 0 ? (
+            <Section title="Appointments by status">
+              {clinical.appointments.total === 0 ? (
                 <Empty />
               ) : (
                 <div className="space-y-4">
-                  <BarRow label="Completed" value={clinical.completed} max={clinical.appointments} display={String(clinical.completed)} />
-                  <BarRow label="Cancelled" value={clinical.cancelled} max={clinical.appointments} display={String(clinical.cancelled)} />
+                  {Object.entries(clinical.appointments.byStatus).map(([status, count]) => (
+                    <BarRow key={status} label={status} value={count} max={clinical.appointments.total} display={String(count)} />
+                  ))}
                   <p className="text-xs text-slate-500">
-                    {clinical.appointments} booked ·{" "}
-                    {Math.round((clinical.cancelled / clinical.appointments) * 100)}% cancellation rate
+                    {clinical.appointments.total} booked ·{" "}
+                    {Math.round(((clinical.appointments.byStatus["Cancelled"] ?? 0) / clinical.appointments.total) * 100)}% cancellation rate
                   </p>
                 </div>
               )}
             </Section>
 
-            <Section title="Top diagnoses (OPD)">
-              {clinical.visits === 0 ? (
+            <Section title="Appointments by doctor">
+              {clinical.appointments.byDoctor.length === 0 ? (
                 <Empty />
               ) : (
                 <div className="space-y-4">
-                  {clinical.diagnoses.map(([name, count]) => (
+                  {clinical.appointments.byDoctor.map((d) => (
+                    <BarRow key={d.doctor} label={d.doctor} value={d.total} max={clinical.appointments.byDoctor[0].total} display={String(d.total)} />
+                  ))}
+                </div>
+              )}
+            </Section>
+          </div>
+
+          <div className="grid gap-6 lg:grid-cols-2">
+            <Section title="Admissions">
+              <dl className="mb-4 grid grid-cols-2 gap-4 text-sm">
+                <div>
+                  <dt className="text-xs uppercase text-slate-400">In hospital now</dt>
+                  <dd className="text-lg font-semibold text-slate-800">{clinical.admissions.inHospitalNow}</dd>
+                </div>
+                <div>
+                  <dt className="text-xs uppercase text-slate-400">Average stay</dt>
+                  <dd className="text-lg font-semibold text-slate-800">
+                    {clinical.admissions.averageStayDays == null ? "—" : `${clinical.admissions.averageStayDays} days`}
+                  </dd>
+                </div>
+              </dl>
+              {clinical.admissions.admittedByWard.length === 0 ? (
+                <Empty />
+              ) : (
+                <div className="space-y-4">
+                  {clinical.admissions.admittedByWard.map((w) => (
                     <BarRow
-                      key={name}
-                      label={name}
-                      value={count}
-                      max={Math.max(...clinical.diagnoses.map((d) => d[1]))}
-                      display={String(count)}
+                      key={w.ward}
+                      label={w.ward}
+                      value={w.admitted}
+                      max={Math.max(...clinical.admissions.admittedByWard.map((x) => x.admitted))}
+                      display={String(w.admitted)}
                     />
                   ))}
                 </div>
+              )}
+            </Section>
+
+            <Section title="Discharge outcomes">
+              {clinical.admissions.outcomes.length === 0 ? (
+                <Empty />
+              ) : (
+                <div className="space-y-4">
+                  {clinical.admissions.outcomes.map((o) => (
+                    <BarRow key={o.outcome} label={o.outcome} value={o.patients} max={clinical.admissions.outcomes[0].patients} display={String(o.patients)} />
+                  ))}
+                </div>
+              )}
+            </Section>
+          </div>
+
+          <div className="grid gap-6 lg:grid-cols-2">
+            <Section title="Laboratory">
+              <dl className="mb-4 grid grid-cols-3 gap-4 text-sm">
+                <div>
+                  <dt className="text-xs uppercase text-slate-400">Order to result</dt>
+                  <dd className="font-semibold text-slate-800">{fmtMins(clinical.lab.averageMinutes.orderToResult)}</dd>
+                </div>
+                <div>
+                  <dt className="text-xs uppercase text-slate-400">Collection to result</dt>
+                  <dd className="font-semibold text-slate-800">{fmtMins(clinical.lab.averageMinutes.collectionToResult)}</dd>
+                </div>
+                <div>
+                  <dt className="text-xs uppercase text-slate-400">Critical results</dt>
+                  <dd className="font-semibold text-rose-600">{clinical.lab.ordersWithCriticalResult}</dd>
+                </div>
+              </dl>
+              {labOrders === 0 ? (
+                <Empty />
+              ) : (
+                <div className="space-y-4">
+                  {Object.entries(clinical.lab.byStatus).map(([status, count]) => (
+                    <BarRow key={status} label={status} value={count} max={labOrders} display={String(count)} />
+                  ))}
+                </div>
+              )}
+            </Section>
+
+            <Section title="Most ordered lab tests">
+              {clinical.lab.topTests.length === 0 ? (
+                <Empty />
+              ) : (
+                <div className="space-y-4">
+                  {clinical.lab.topTests.map((t) => (
+                    <BarRow key={t.code} label={t.test} value={t.ordered} max={clinical.lab.topTests[0].ordered} display={String(t.ordered)} />
+                  ))}
+                </div>
+              )}
+            </Section>
+          </div>
+
+          <div className="grid gap-6 lg:grid-cols-2">
+            <Section title={`Pharmacy dispensed · ${formatNaira(clinical.pharmacy.totalValue)}`}>
+              {clinical.pharmacy.dispensed.length === 0 ? (
+                <Empty />
+              ) : (
+                <div className="space-y-4">
+                  {clinical.pharmacy.dispensed.map((d) => (
+                    <BarRow
+                      key={d.drug}
+                      label={d.drug}
+                      value={d.quantity}
+                      max={clinical.pharmacy.dispensed[0].quantity}
+                      display={`${d.quantity} · ${formatNaira(d.value)}`}
+                    />
+                  ))}
+                </div>
+              )}
+            </Section>
+
+            <Section title="Low stock">
+              {clinical.pharmacy.lowStock.length === 0 ? (
+                <p className="py-4 text-center text-sm text-slate-400">Nothing is at or below its reorder level.</p>
+              ) : (
+                <ul className="divide-y divide-slate-100 text-sm">
+                  {clinical.pharmacy.lowStock.map((d) => (
+                    <li key={d.drug} className="flex justify-between gap-3 py-2">
+                      <span className="text-slate-700">{d.drug}</span>
+                      <span className="text-amber-600">
+                        {d.inStock} left (reorder at {d.reorderLevel})
+                      </span>
+                    </li>
+                  ))}
+                </ul>
               )}
             </Section>
           </div>
