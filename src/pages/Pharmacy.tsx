@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { AlertTriangle, ClipboardCheck, PackagePlus, Pill, Plus, Search, Trash2 } from "lucide-react";
-import { pharmacyApi } from "../services/pharmacy";
+import { pharmacyApi, type Prescription as RxRow } from "../services/pharmacy";
 import { ApiError } from "../services/api";
 import { useAuth } from "../context/AuthContext";
 import Modal from "../components/billing/Modal";
@@ -9,11 +9,9 @@ import { loadReceipts, loadSuppliers, saveReceipts, saveSuppliers, type StockRec
 import PatientPicker from "../components/patients/PatientPicker";
 import { allergyList, type Patient } from "../types/patients";
 import { readPatientCache } from "../services/patients";
-import { loadRecords, saveRecords, type Prescription } from "../types/records";
-import { addCharges } from "../services/charges";
 import { addDaysISO, formatDate, formatNaira, todayISO, uid } from "../types/billing";
 import { logAudit } from "../services/audit";
-import { loadPriceList } from "../types/pricing";
+import { usePriceList } from "../services/priceList";
 import { useDoctors } from "../hooks/useDoctors";
 import {
   DRUG_CATEGORIES,
@@ -24,7 +22,6 @@ import {
   nextRxId,
   nextSku,
   seedDispensing,
-  seedDrugs,
   type Dispensing,
   type Drug,
   type DrugCategory,
@@ -251,18 +248,7 @@ interface Preset {
   patient: Patient;
   prescriber: string;
   rxIds: string[];
-  lines: { drug: string; qty: number }[];
-}
-
-const PER_DAY: Record<string, number> = {
-  "Stat (once)": 1, "Once daily": 1, "Twice daily (BD)": 2, "Three times daily (TDS)": 3, "Four times daily (QDS)": 4,
-  "Every 8 hours": 3, "Every 12 hours": 2, "At night": 1, "As needed (PRN)": 1,
-};
-/** A starting quantity from frequency and duration. The pharmacist always confirms it. */
-function suggestQty(rx: Prescription) {
-  const m = rx.duration.match(/(\d+)\s*(day|week|month)/i);
-  const days = m ? Number(m[1]) * (/week/i.test(m[2]) ? 7 : /month/i.test(m[2]) ? 30 : 1) : 1;
-  return Math.max(1, (PER_DAY[rx.frequency] ?? 1) * days);
+  lines: { drug: string; qty: number; rxId?: string; drugId?: string }[];
 }
 
 function DispenseForm({
@@ -286,8 +272,9 @@ function DispenseForm({
   const [prescriber, setPrescriber] = useState(preset?.prescriber ?? "");
   const matched = (preset?.lines ?? []).map((l) => ({
     ...l,
-    drug: available.find((d) => d.name.toLowerCase().includes(l.drug.toLowerCase()) || l.drug.toLowerCase().includes(d.name.toLowerCase())),
+    drug: available.find((d) => d.sku === l.drugId) ?? available.find((d) => d.name.toLowerCase().includes(l.drug.toLowerCase()) || l.drug.toLowerCase().includes(d.name.toLowerCase())),
   }));
+  const rxBySku = new Map(matched.filter((m) => m.drug && m.rxId).map((m) => [m.drug!.sku, m.rxId!] as [string, string]));
   const missing = (preset?.lines ?? []).filter((_, i) => !matched[i].drug).map((l) => l.drug);
   const [lines, setLines] = useState<DraftLine[]>(() => {
     const start = matched.filter((m) => m.drug).map((m, i) => ({ key: i + 1, sku: m.drug!.sku, qty: String(m.qty) }));
@@ -320,7 +307,7 @@ function DispenseForm({
     }
         const built = [...wanted].map(([sku, qty]) => {
       const d = drugOf(sku)!;
-      return { sku, name: d.name, qty, unitPrice: priceOf(d) };
+      return { sku, name: d.name, qty, unitPrice: priceOf(d), rxId: rxBySku.get(sku) };
     });
     onSave({
       id: nextRxId(dispensing),
@@ -339,7 +326,7 @@ function DispenseForm({
       <form onSubmit={submit} className="space-y-4">
         {preset && (
           <p className="rounded-lg bg-blue-50 px-3 py-2 text-sm text-blue-800">
-            Prescribed by {preset.prescriber}: {preset.lines.map((l) => l.drug).join(", ")}. Quantities are a suggestion from frequency and duration, so please confirm them.
+            Prescribed by {preset.prescriber}: {preset.lines.map((l) => l.drug).join(", ")}. Quantities are what the doctor prescribed, so please confirm them before dispensing.
             {missing.length > 0 && <span className="mt-1 block font-medium text-amber-800">Not in stock or not found: {missing.join(", ")}. Add them with the button below if available under another name.</span>}
           </p>
         )}
@@ -390,7 +377,7 @@ function DispenseForm({
         </div>
 
         <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-600">
-          Total: <span className="font-semibold text-slate-800">{formatNaira(total)}</span> — add it to the patient's invoice in Billing.
+          Total: <span className="font-semibold text-slate-800">{formatNaira(total)}</span> — added to the patient's invoice automatically, at the Price List price, when you dispense.
         </p>
         {error && <p className="text-sm text-rose-600">{error}</p>}
         <Buttons onClose={onClose} label="Dispense" disabled={available.length === 0} />
@@ -422,27 +409,45 @@ function mapDrug(raw: Record<string, unknown>): Drug {
 }
 
 export default function Pharmacy() {
-  const { can, user } = useAuth();
-  const [queueTick, setQueueTick] = useState(0);
+  const { can } = useAuth();
   const [toast, setToast] = useState("");
   const [drugs, setDrugs] = useState<Drug[]>([]);
   const [log, setLog] = useState<Dispensing[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
+  const [pending, setPending] = useState<RxRow[]>([]);
+
+  // Everything on this page comes from the database: drugs and stock, the doctors' pending prescriptions, and the dispensing log.
+  const refresh = async () => {
+    const [d, waiting, done] = await Promise.all([
+      pharmacyApi.drugs({ limit: 500 }),
+      pharmacyApi.prescriptions({ status: "Pending", limit: 500 }),
+      pharmacyApi.dispensed({ limit: 300 }),
+    ]);
+    setDrugs((d || []).map((x) => mapDrug(x as unknown as Record<string, unknown>)));
+    setPending(waiting);
+    setLog(
+      done.map((r): Dispensing => ({
+        id: r.id,
+        date: r.date,
+        patientId: r.patientId,
+        patient: r.patient,
+        prescriber: r.prescriber ?? "",
+        lines: [{ sku: r.drugId, name: r.drug, qty: r.quantity, unitPrice: r.unitPrice }],
+        total: r.value,
+      }))
+    );
+  };
   useEffect(() => {
     (async () => {
       try {
-        const [d, rx] = await Promise.all([
-          pharmacyApi.drugs({ limit: 500 }),
-          pharmacyApi.prescriptions({ limit: 500 }),
-        ]);
-        setDrugs((d || []).map((x) => mapDrug(x as unknown as Record<string, unknown>)));
-        // prescriptions are a separate queue; keep dispensing log empty until dispensed via API
-        setLog([]);
-        void rx;
+        await refresh();
+        setLoadError("");
       } catch (e) {
         setLoadError(e instanceof ApiError ? e.message : "Could not load pharmacy data.");
-      } finally { setLoading(false); }
+      } finally {
+        setLoading(false);
+      }
     })();
   }, []);
   const [tab, setTab] = useState<"inventory" | "log" | "deliveries">("inventory");
@@ -452,7 +457,8 @@ export default function Pharmacy() {
   const [modal, setModal] = useState<ModalState>(null);
 
   // Selling prices come from the Price List when the drug name matches.
-  const priceMap = useMemo(() => new Map((loadPriceList() ?? []).map((p) => [p.name.toLowerCase(), p.price])), []);
+  const { items: priceItems } = usePriceList();
+  const priceMap = useMemo(() => new Map(priceItems.map((p) => [p.name.toLowerCase(), p.price] as [string, number])), [priceItems]);
   const priceOf = (d: Drug) => {
     const fromList = priceMap.get(d.name.toLowerCase());
     if (typeof fromList === "number" && Number.isFinite(fromList)) return fromList;
@@ -479,44 +485,52 @@ export default function Pharmacy() {
 
   const target = modal && (modal.type === "receive" || modal.type === "count") ? drugs.find((d) => d.sku === modal.sku) : undefined;
 
-  // Prescriptions written by doctors in a consultation that nobody has dispensed yet.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const waiting = useMemo(() => (loadRecords()?.prescriptions ?? []).filter((r) => r.toDispense && !r.dispensedAt && r.status === "Active"), [queueTick]);
+  // Prescriptions a doctor has written that nobody has dispensed yet, grouped by patient.
   const queue = useMemo(() => {
-    const byPatient = new Map<string, Prescription[]>();
-    waiting.forEach((r) => byPatient.set(r.patientId, [...(byPatient.get(r.patientId) ?? []), r]));
+    const byPatient = new Map<string, RxRow[]>();
+    pending.forEach((r) => byPatient.set(r.patientId, [...(byPatient.get(r.patientId) ?? []), r]));
     return [...byPatient.entries()];
-  }, [waiting]);
+  }, [pending]);
 
-  const startQueued = (patientId: string, list: Prescription[]) => {
+  const startQueued = (patientId: string, list: RxRow[]) => {
     const person = readPatientCache().find((p) => p.id === patientId);
     if (!person) return window.alert("This patient is no longer on the register.");
     setModal({
       type: "dispense",
-      preset: { patient: person, prescriber: list[0].prescribedBy, rxIds: list.map((r) => r.id), lines: list.map((r) => ({ drug: r.drug, qty: suggestQty(r) })) },
+      preset: {
+        patient: person,
+        prescriber: list[0].prescribedBy ?? "",
+        rxIds: list.map((r) => r.id),
+        lines: list.map((r) => ({ drug: r.drug ?? "", qty: Number(r.quantity) || 1, rxId: r.id, drugId: r.drugId })),
+      },
     });
   };
 
-  const dispense = (r: Dispensing) => {
-    setDrugs((prev) => prev.map((d) => {
-      const line = r.lines.find((l) => l.sku === d.sku);
-      return line ? { ...d, stock: d.stock - line.qty } : d;
-    }));
-    setLog((prev) => [r, ...prev]);
-    // Charge the patient's invoice at the selling price.
-    const person = readPatientCache().find((p) => p.id === r.patientId);
-    const charged = person ? addCharges(person, `rx:${r.id}`, r.lines.map((l) => ({ description: l.name, qty: l.qty, unitPrice: l.unitPrice })), `drugs dispensed ${r.id}`) : null;
-    // Close the prescriptions this fulfilled, so they leave the waiting list.
-    if (r.rxIds?.length) {
-      const rec = loadRecords();
-      const ids = new Set(r.rxIds);
-      saveRecords({ ...rec, prescriptions: rec.prescriptions.map((x) => (ids.has(x.id) ? { ...x, dispensedAt: Date.now(), dispensedBy: user?.name ?? "Pharmacy" } : x)) });
-      setQueueTick((n) => n + 1);
+  // Dispensing is saved on the server in one step: stock goes down, the dispensing is recorded, and the patient's invoice is
+  // charged at the Price List price. The ref stops a double click from dispensing twice.
+  const busy = useRef(false);
+  const dispense = async (r: Dispensing) => {
+    if (busy.current) return;
+    busy.current = true;
+    try {
+      const res = await pharmacyApi.dispenseNow({
+        patientId: r.patientId,
+        prescriberName: r.prescriber || undefined,
+        items: r.lines.map((l) => ({ drugId: l.sku, quantity: l.qty, rxId: (l as { rxId?: string }).rxId })),
+      });
+      await refresh().catch(() => undefined);
+      const billed = res.charged ? `${formatNaira(res.charged.amount)} charged to invoice ${res.charged.invoiceId}.` : "Dispensed.";
+      const unpriced = res.uncharged.length ? ` Not billed, no price set: ${res.uncharged.join(", ")}.` : "";
+      const low = res.lowStock.length ? ` Low stock: ${res.lowStock.join(", ")}.` : "";
+      setToast(`${billed}${unpriced}${low}`);
+      window.setTimeout(() => setToast(""), 6000);
+      setModal(null);
+      setTab("log");
+    } catch (e) {
+      window.alert(e instanceof ApiError ? e.message : "Could not dispense. Nothing was saved.");
+    } finally {
+      busy.current = false;
     }
-    setToast(charged ? `${formatNaira(charged.amount)} charged to invoice ${charged.invoiceNumber}.` : "Dispensed.");
-    window.setTimeout(() => setToast(""), 4500);
-    setModal(null);
-    setTab("log");
   };
 
   const receive = async (qty: number, expiry: string, d: ReceiveDetails) => {
@@ -607,6 +621,8 @@ export default function Pharmacy() {
         </div>
       )}
 
+      {loadError && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{loadError}</p>}
+
       {toast && <p role="status" className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-lg bg-slate-800 px-4 py-2 text-sm text-white shadow-lg">{toast}</p>}
 
       {queue.length > 0 && (
@@ -616,10 +632,10 @@ export default function Pharmacy() {
             {queue.map(([pid, list]) => (
               <li key={pid} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-sm">
                 <div>
-                  <p className="font-medium text-slate-800">{readPatientCache().find((p) => p.id === pid)?.name ?? pid} <span className="font-normal text-slate-500">· {list[0].prescribedBy}</span></p>
-                  <p className="text-xs text-slate-600">{list.map((r) => `${r.drug} ${r.dose} ${r.frequency}, ${r.duration}`).join(" · ")}</p>
+                  <p className="font-medium text-slate-800">{list[0].patient ?? pid} <span className="font-normal text-slate-500">· {list[0].prescribedBy ?? "Doctor"}</span></p>
+                  <p className="text-xs text-slate-600">{list.map((r) => `${r.drug} ${r.dose}, ${r.frequency}${r.duration ? `, ${r.duration}` : ""} (qty ${r.quantity})`).join(" · ")}</p>
                 </div>
-                {can("Pharmacy", "create") && <button onClick={() => startQueued(pid, list)} className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700">Dispense</button>}
+                {can("Pharmacy", "edit") && <button onClick={() => startQueued(pid, list)} className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700">Dispense</button>}
               </li>
             ))}
           </ul>

@@ -13,10 +13,9 @@ import type { IssuedDoc } from "../types/documents";
 import { canPrescribe } from "../types/records";
 import type { Patient } from "../types/patients";
 import { readPatientCache } from "../services/patients";
-import { addCharges } from "../services/charges";
+import { usePriceList } from "../services/priceList";
 
 import { formatDate, formatNaira, todayISO } from "../types/billing";
-import { loadPriceList } from "../types/pricing";
 import {
   OUTCOMES,
   WARDS,
@@ -345,10 +344,11 @@ export default function Admissions() {
   const [modal, setModal] = useState<ModalState>(null);
 
   // Daily bed rates come from the Price List.
+  const { items: priceItems } = usePriceList();
   const rates = useMemo(() => {
-    const byName = new Map(loadPriceList().map((p) => [p.name.toLowerCase(), p.price]));
+    const byName = new Map((priceItems ?? []).map((p) => [p.name.toLowerCase(), p.price]));
     return Object.fromEntries(WARDS.map((w) => [w.name, byName.get(w.rateName.toLowerCase())])) as Record<WardName, number | undefined>;
-  }, []);
+  }, [priceItems]);
 
   const current = admissions.filter((a) => a.status === "Admitted");
 
@@ -413,30 +413,20 @@ export default function Admissions() {
   const discharge = async (date: string, outcome: Outcome, notes: string) => {
     if (!discharging) return;
     try {
-      const { admission } = await admissionsApi.discharge(discharging.id, {
+      const res = await admissionsApi.discharge(discharging.id, {
         outcome,
         notes: notes || undefined,
         dischargedOn: date,
       });
+      const { admission } = res;
       setAdmissions((prev) =>
         prev.map((x) => (x.id === discharging.id ? fromApi(admission as never) : x))
       );
-      // Bed-days are billed on discharge: days x the ward's daily rate from the Price List.
-      const rate = rates[discharging.ward];
-      const person = readPatientCache().find((x) => x.id === discharging.patientId);
-      if (rate && rate > 0 && person) {
-        const days = stayDays({ ...discharging, dischargedOn: date });
-        const r = addCharges(
-          person,
-          `admission:${discharging.id}`,
-          [{ description: `${discharging.ward} bed, per day (${discharging.bed})`, qty: days, unitPrice: rate }],
-          `${days} day stay, admission ${discharging.id}`
-        );
-        if (r) {
-          setToast(`${formatNaira(r.amount)} bed charges added to invoice ${r.invoiceNumber}.`);
-          window.setTimeout(() => setToast(""), 4500);
-        }
-      }
+      // The server bills the bed-days (days x the ward's daily rate from the Price List) in the same step as the discharge.
+      const { charged, unpriced } = res as unknown as { charged?: { invoiceId: string; amount: number; days: number } | null; unpriced?: string | null };
+      if (charged) setToast(`${formatNaira(charged.amount)} bed charges (${charged.days} day${charged.days === 1 ? "" : "s"}) added to invoice ${charged.invoiceId}.`);
+      else if (unpriced) setToast(`Discharged, but "${unpriced}" has no price in the Price List, so the bed days were not billed.`);
+      if (charged || unpriced) window.setTimeout(() => setToast(""), 6000);
       setModal(null);
       setTab("discharged");
     } catch (e) {

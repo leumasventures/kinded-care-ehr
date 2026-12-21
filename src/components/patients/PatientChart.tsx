@@ -1,9 +1,12 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { AlertTriangle, Ban, Pill, Plus, Syringe } from "lucide-react";
 import PatientNotes from "./PatientNotes";
 import { Field, WhenField, inputClass } from "./ui";
 import { useAuth } from "../../context/AuthContext";
 import { diffById, logAudit } from "../../services/audit";
+import { pharmacyApi, type Drug, type Prescription as RxRow } from "../../services/pharmacy";
+import { ApiError } from "../../services/api";
+import { drugLabel, findDrug } from "../../services/drugPick";
 import { allergyList, type Patient } from "../../types/patients";
 import {
   FREQUENCIES,
@@ -93,8 +96,8 @@ function Medications({ patient, allergies, rec, commit, me, myRole, say }: Share
   const prescriber = canPrescribe(user);
   const canGive = can("Nursing", "create") || prescriber;
 
-  const [form, setForm] = useState({ drug: "", dose: "", route: "Oral", frequency: FREQUENCIES[1] as string, duration: "", instructions: "", toPharmacy: true });
-  const [when, setWhen] = useState(() => toLocalInput(Date.now()));
+  const [form, setForm] = useState({ drug: "", dose: "", qty: "", route: "Oral", frequency: FREQUENCIES[1] as string, duration: "", instructions: "" });
+  const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState("");
   const [showForm, setShowForm] = useState(false);
 
@@ -112,7 +115,46 @@ function Medications({ patient, allergies, rec, commit, me, myRole, say }: Share
     window.setTimeout(() => say(""), 3000);
   };
 
-  const mineRx = rec.prescriptions.filter((r) => r.patientId === patient.id);
+  // Prescriptions live in the pharmacy database: the pharmacy queue and the bill are built from the same rows.
+  const [drugs, setDrugs] = useState<Drug[]>([]);
+  const [serverRx, setServerRx] = useState<Prescription[]>([]);
+  const toUi = (r: RxRow): Prescription => {
+    const ins = String(r.instructions ?? "");
+    const m = ins.match(/^Route: ([^.]+)\.\s*/);
+    const created = Date.parse(String(r.createdAt ?? ""));
+    const dispensed = r.dispensedAt ? Date.parse(String(r.dispensedAt)) : NaN;
+    return {
+      id: r.id,
+      patientId: r.patientId,
+      drug: String(r.drug ?? ""),
+      dose: String(r.dose ?? ""),
+      route: m ? m[1] : "Oral",
+      frequency: String(r.frequency ?? ""),
+      duration: String(r.duration ?? "") || "Until reviewed",
+      instructions: m ? ins.slice(m[0].length) : ins,
+      prescribedAt: Number.isFinite(created) ? created : Date.now(),
+      prescribedBy: String(r.prescribedBy ?? "Unknown"),
+      status: r.status === "Cancelled" ? "Stopped" : "Active",
+      ...(r.status === "Pending" ? { toDispense: true } : {}),
+      ...(r.status === "Dispensed" ? { dispensedAt: Number.isFinite(dispensed) ? dispensed : Date.now() } : {}),
+      ...(r.status === "Cancelled" ? { stopReason: String(r.cancelReason ?? "") } : {}),
+    };
+  };
+  const reloadRx = async () => {
+    try {
+      setServerRx((await pharmacyApi.prescriptions({ patientId: patient.id, limit: 200 })).map(toUi));
+    } catch (e) {
+      say(e instanceof ApiError ? e.message : "Could not load this patient's prescriptions.");
+    }
+  };
+  useEffect(() => {
+    setServerRx([]);
+    void reloadRx();
+    if (prescriber) pharmacyApi.drugs({ limit: 500 }).then(setDrugs).catch(() => setFormError("Could not load the drug list from the pharmacy."));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [patient.id]);
+
+  const mineRx = serverRx;
   const active = mineRx.filter((r) => r.status === "Active").sort((a, b) => b.prescribedAt - a.prescribedAt);
   const stopped = mineRx.filter((r) => r.status === "Stopped").sort((a, b) => b.prescribedAt - a.prescribedAt);
   const log = rec.administrations.filter((a) => a.patientId === patient.id).sort((a, b) => b.at - a.at);
@@ -120,34 +162,40 @@ function Medications({ patient, allergies, rec, commit, me, myRole, say }: Share
 
   const allergyHit = allergyMatch(form.drug, allergies);
 
-  const prescribe = (e: FormEvent) => {
+  const prescribe = async (e: FormEvent) => {
     e.preventDefault();
-    const at = fromLocalInput(when);
-    if (!form.drug.trim()) return setFormError("Enter the drug name.");
+    if (busy) return;
+    const drug = findDrug(drugs, form.drug);
+    if (!drug) return setFormError("Choose the drug from the pharmacy list.");
     if (!form.dose.trim()) return setFormError("Enter the dose, e.g. 500 mg.");
-    if (!Number.isFinite(at) || at > Date.now() + 60_000) return setFormError("Enter a valid date and time that is not in the future.");
-    if (allergyHit && !window.confirm(`${patient.name} has a recorded allergy to "${allergyHit}". Prescribe ${form.drug.trim()} anyway?`)) return;
-    const order: Prescription = {
-      id: uid(),
-      patientId: patient.id,
-      drug: form.drug.trim(),
-      dose: form.dose.trim(),
-      route: form.route,
-      frequency: form.frequency,
-      duration: form.duration.trim() || "Until reviewed",
-      instructions: form.instructions.trim(),
-      prescribedAt: at,
-      prescribedBy: me,
-      status: "Active",
-      ...(form.toPharmacy ? { toDispense: true } : {}),
-    };
-    // TODO: POST /patients/:id/prescriptions via a services/ call
-    commit({ ...rec, prescriptions: [...rec.prescriptions, order] });
-    setForm({ drug: "", dose: "", route: "Oral", frequency: FREQUENCIES[1], duration: "", instructions: "", toPharmacy: true });
-    setWhen(toLocalInput(Date.now()));
-    setFormError("");
-    setShowForm(false);
-    flash(`${order.drug} prescribed.`);
+    const qty = Number(form.qty);
+    if (!Number.isInteger(qty) || qty < 1) return setFormError("Enter how many units the pharmacy should dispense, e.g. 10.");
+    if (allergyHit && !window.confirm(`${patient.name} has a recorded allergy to "${allergyHit}". Prescribe ${drugLabel(drug)} anyway?`)) return;
+    setBusy(true);
+    try {
+      await pharmacyApi.prescribe({
+        patientId: patient.id,
+        items: [
+          {
+            drugId: drug.id,
+            dose: form.dose.trim(),
+            frequency: form.frequency,
+            duration: form.duration.trim() || undefined,
+            quantity: qty,
+            instructions: [form.route !== "Oral" ? `Route: ${form.route}.` : "", form.instructions.trim()].filter(Boolean).join(" ") || undefined,
+          },
+        ],
+      });
+      setForm({ drug: "", dose: "", qty: "", route: "Oral", frequency: FREQUENCIES[1], duration: "", instructions: "" });
+      setFormError("");
+      setShowForm(false);
+      await reloadRx();
+      flash(`${drugLabel(drug)} prescribed. It is waiting at the pharmacy.`);
+    } catch (err) {
+      setFormError(err instanceof ApiError ? err.message : "Could not save the prescription.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const startGiving = (r: Prescription) => {
@@ -181,13 +229,17 @@ function Medications({ patient, allergies, rec, commit, me, myRole, say }: Share
     flash(`${r.drug} ${outcome.toLowerCase()} recorded.`);
   };
 
-  const stop = (r: Prescription) => {
+  const stop = async (r: Prescription) => {
     if (!stopReason.trim()) return;
-    // TODO: PATCH /prescriptions/:id via a services/ call
-    commit({ ...rec, prescriptions: rec.prescriptions.map((x) => (x.id === r.id ? { ...x, status: "Stopped", stoppedAt: Date.now(), stoppedBy: me, stopReason: stopReason.trim() } : x)) });
-    setStopping(null);
-    setStopReason("");
-    flash(`${r.drug} stopped.`);
+    try {
+      await pharmacyApi.cancelPrescription(r.id, stopReason.trim());
+      setStopping(null);
+      setStopReason("");
+      await reloadRx();
+      flash(`${r.drug} stopped.`);
+    } catch (err) {
+      say(err instanceof ApiError ? err.message : "Could not stop this prescription.");
+    }
   };
 
   return (
@@ -212,7 +264,8 @@ function Medications({ patient, allergies, rec, commit, me, myRole, say }: Share
           <form onSubmit={prescribe} className="space-y-3 border-b border-slate-200 bg-slate-50 p-4">
             <div className="grid gap-3 sm:grid-cols-3">
               <Field label="Drug" className="sm:col-span-2">
-                <input className={inputClass} value={form.drug} onChange={(e) => setForm({ ...form, drug: e.target.value })} autoFocus />
+                <input className={inputClass} list="chart-drugs" value={form.drug} onChange={(e) => setForm({ ...form, drug: e.target.value })} placeholder="Start typing a drug name" autoFocus />
+                <datalist id="chart-drugs">{drugs.map((d) => <option key={d.id} value={drugLabel(d)} />)}</datalist>
               </Field>
               <Field label="Dose"><input className={inputClass} value={form.dose} onChange={(e) => setForm({ ...form, dose: e.target.value })} placeholder="e.g. 500 mg" /></Field>
               <Field label="Route">
@@ -230,11 +283,9 @@ function Medications({ patient, allergies, rec, commit, me, myRole, say }: Share
                 </select>
               </Field>
               <Field label="Duration"><input className={inputClass} value={form.duration} onChange={(e) => setForm({ ...form, duration: e.target.value })} placeholder="e.g. 5 days" /></Field>
+              <Field label="Quantity to dispense"><input className={inputClass} inputMode="numeric" value={form.qty} onChange={(e) => setForm({ ...form, qty: e.target.value })} placeholder="e.g. 10" /></Field>
               <Field label="Instructions" className="sm:col-span-2"><input className={inputClass} value={form.instructions} onChange={(e) => setForm({ ...form, instructions: e.target.value })} placeholder="e.g. after meals" /></Field>
-              <label className="flex items-center gap-2 text-sm text-slate-700 sm:col-span-2">
-                <input type="checkbox" checked={form.toPharmacy} onChange={(e) => setForm({ ...form, toPharmacy: e.target.checked })} className="h-4 w-4 rounded border-slate-300 text-blue-600" /> Send to pharmacy for dispensing (untick if given from ward stock)
-              </label>
-              <WhenField label="Prescribed at" value={when} onChange={setWhen} />
+              <p className="text-xs text-slate-500 sm:col-span-3">Goes to the pharmacy waiting list and is added to the patient's invoice when it is dispensed.</p>
             </div>
             {allergyHit && (
               <p className="flex items-center gap-2 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700"><AlertTriangle size={15} /> Recorded allergy: {allergyHit}. You'll be asked to confirm.</p>
@@ -244,7 +295,7 @@ function Medications({ patient, allergies, rec, commit, me, myRole, say }: Share
               <p className="text-xs text-slate-500">Prescribed by <span className="font-medium text-slate-700">{me}</span></p>
               <div className="flex gap-2">
                 <button type="button" onClick={() => { setShowForm(false); setFormError(""); }} className="rounded-lg border border-slate-200 px-3 py-1.5 text-sm text-slate-600 hover:bg-white">Cancel</button>
-                <button type="submit" className="rounded-lg bg-blue-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-blue-700">Save prescription</button>
+                <button type="submit" disabled={busy} className="rounded-lg bg-blue-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-60">{busy ? "Saving..." : "Save prescription"}</button>
               </div>
             </div>
           </form>
@@ -272,7 +323,7 @@ function Medications({ patient, allergies, rec, commit, me, myRole, say }: Share
                     {canGive && giving !== r.id && (
                       <button onClick={() => startGiving(r)} className="flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50"><Syringe size={13} /> Record administration</button>
                     )}
-                    {prescriber && stopping !== r.id && (
+                    {prescriber && stopping !== r.id && r.toDispense && (
                       <button onClick={() => { setStopping(r.id); setStopReason(""); }} className="flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50"><Ban size={13} /> Stop</button>
                     )}
                   </div>
@@ -308,7 +359,7 @@ function Medications({ patient, allergies, rec, commit, me, myRole, say }: Share
                   <div className="flex flex-wrap items-center gap-2 rounded-lg bg-rose-50 p-3">
                     <input className={`${inputClass} flex-1`} value={stopReason} onChange={(e) => setStopReason(e.target.value)} placeholder="Reason for stopping" aria-label="Reason for stopping" autoFocus />
                     <button type="button" onClick={() => setStopping(null)} className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-600">Cancel</button>
-                    <button type="button" disabled={!stopReason.trim()} onClick={() => stop(r)} className="rounded-lg bg-rose-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-rose-700 disabled:opacity-50">Stop medication</button>
+                    <button type="button" disabled={!stopReason.trim()} onClick={() => void stop(r)} className="rounded-lg bg-rose-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-rose-700 disabled:opacity-50">Stop medication</button>
                   </div>
                 )}
               </li>

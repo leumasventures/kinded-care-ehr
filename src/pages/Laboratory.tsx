@@ -2,8 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { FileText, FlaskConical, Pencil, Plus, Search, X } from "lucide-react";
 import { laboratoryApi } from "../services/laboratory";
 import { ApiError } from "../services/api";
-import { chargeLabOrder, postLabResultToChart } from "../services/clinical";
-import { removeCharges } from "../services/charges";
+import { postLabResultToChart } from "../services/clinical";
 import { useAuth } from "../context/AuthContext";
 import Modal from "../components/billing/Modal";
 import PatientPicker from "../components/patients/PatientPicker";
@@ -270,11 +269,14 @@ export default function Laboratory() {
   const cancel = async (o: LabOrder) => {
     if (!window.confirm(`Cancel lab order ${o.id} for ${o.patient}? Its charge will be taken off the invoice.`)) return;
     try {
-      await laboratoryApi.cancel(o.id, "Cancelled by lab");
+      // The server takes the charge off the invoice in the same step as the cancellation.
+      const res = (await laboratoryApi.cancel(o.id, "Cancelled by lab")) as unknown as {
+        charges?: { removed: number; amount: number; blocked: number; invoiceId?: string };
+      };
       setOrders((prev) => prev.map((x) => (x.id === o.id ? { ...x, status: "Cancelled" as LabStatus } : x)));
-      const r = removeCharges(o.patientId, `lab:${o.id}`, `lab order ${o.id} cancelled`);
-      if (r.removed > 0) say(`Order cancelled. ${formatNaira(r.amount)} taken off invoice ${r.invoiceNumber}.`);
-      else if (r.blocked > 0) say(`Order cancelled, but invoice ${r.invoiceNumber} is already paid. Adjust it in Billing.`);
+      const r = res.charges ?? { removed: 0, amount: 0, blocked: 0, invoiceId: undefined };
+      if (r.removed > 0) say(`Order cancelled. ${formatNaira(r.amount)} taken off invoice ${r.invoiceId}.`);
+      else if (r.blocked > 0) say(`Order cancelled, but invoice ${r.invoiceId} is already paid. Adjust it in Billing.`);
       else say("Order cancelled.");
     } catch (e) {
       say(e instanceof ApiError ? e.message : "Could not cancel order.");
@@ -432,16 +434,18 @@ export default function Laboratory() {
           onSave={async (o) => {
             try {
               const priority = o.priority === "Urgent" ? "Urgent" : "Routine";
-              const { order } = await laboratoryApi.create({
+              const created = await laboratoryApi.create({
                 patientId: o.patientId,
                 priority,
                 clinicalNotes: o.clinicalNote,
                 testIds: o.tests.map((t) => String(t.id)),
               });
+              const { order } = created;
+              // The server puts the tests on the patient's invoice in the same step as the order.
+              const charged = (created as unknown as { charged?: { invoiceId: string; amount: number } | null }).charged;
               const saved = { ...o, ...order, id: order.id, patient: o.patient } as LabOrder;
               setOrders((prev) => [saved, ...prev]);
-              const r = chargeLabOrder(saved);
-              say(r ? `${formatNaira(r.amount)} charged to invoice ${r.invoiceNumber}.` : "Order saved.");
+              say(charged ? `${formatNaira(charged.amount)} charged to invoice ${charged.invoiceId}.` : "Order saved. No charge was added (check the test prices in the Price List).");
               setModal(null);
             } catch (e) {
               say(e instanceof ApiError ? e.message : "Could not create lab order.");

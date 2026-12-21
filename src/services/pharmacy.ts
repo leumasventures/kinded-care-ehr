@@ -21,6 +21,13 @@ export interface Prescription {
   patientId: string;
   patient?: string;
   status: string;
+  drugId?: string;
+  drug?: string;
+  dose?: string;
+  frequency?: string;
+  duration?: string | null;
+  quantity?: number;
+  prescribedBy?: string | null;
   [key: string]: unknown;
 }
 
@@ -48,6 +55,44 @@ export interface PrescribeInput {
     quantity: number;
     instructions?: string;
   }[];
+}
+
+/** One line at the counter. `rxId` is set when the line fulfils a doctor's pending prescription. */
+export interface DispenseItem {
+  drugId: string;
+  quantity: number;
+  rxId?: string;
+}
+
+export interface DispenseInput {
+  patientId: string;
+  prescriberName?: string;
+  items: DispenseItem[];
+}
+
+export interface DispenseResult {
+  dispensed: Prescription[];
+  /** The invoice the drugs were added to, and how much. Null when nothing could be billed. */
+  charged: { invoiceId: string; amount: number } | null;
+  /** Drugs that were dispensed but have no price on the Price List or the drug record, so were not billed. */
+  uncharged: string[];
+  /** Drugs now at or below their reorder level. */
+  lowStock: string[];
+}
+
+export interface DispensedRow {
+  id: string;
+  date: string;
+  patientId: string;
+  patient: string;
+  prescriber: string | null;
+  dispensedBy: string | null;
+  drugId: string;
+  drug: string;
+  quantity: number;
+  unitPrice: number;
+  value: number;
+  invoiceId: string | null;
 }
 
 function qs(params: Record<string, string | number | boolean | undefined>) {
@@ -81,4 +126,10 @@ export const pharmacyApi = {
     api.post<{ prescription: Prescription }>(`/pharmacy/prescriptions/${id}/dispense`, {}),
   cancelPrescription: (id: string, reason: string) =>
     api.post<{ prescription: Prescription }>(`/pharmacy/prescriptions/${id}/cancel`, { reason }),
+
+  /** Dispenses at the counter: stock, dispensing record and invoice line are saved together, priced from the Price List. */
+  dispenseNow: (data: DispenseInput) => api.post<DispenseResult>("/pharmacy/dispense", data),
+  /** The dispensing log, newest first. */
+  dispensed: async (f: { from?: string; to?: string; limit?: number } = {}) =>
+    (await api.get<{ dispensed: DispensedRow[] }>(`/pharmacy/dispensed${qs(f)}`)).dispensed ?? [],
 };

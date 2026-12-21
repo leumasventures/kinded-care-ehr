@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { AlertTriangle } from "lucide-react";
 import Modal from "../billing/Modal";
@@ -7,13 +7,13 @@ import { logAudit } from "../../services/audit";
 import { ageLabel, allergyList } from "../../types/patients";
 import { usePatient } from "../../services/patients";
 import { usePriceList } from "../../services/priceList";
-import { FREQUENCIES, RX_ROUTES, allergyMatch, canPrescribe, fmtDateTime, loadRecords, saveRecords, uid, type ClinicalNote, type Prescription } from "../../types/records";
-import { loadDrugs } from "../../types/pharmacy";
-import { loadLabOrders, nextLabId, type LabOrder, type Priority } from "../../types/laboratory";
-import { STORE_KEYS, saveStore } from "../../services/store";
-import { chargeLabOrder } from "../../services/clinical";
+import { FREQUENCIES, RX_ROUTES, allergyMatch, canPrescribe, fmtDateTime, loadRecords, saveRecords, uid, type ClinicalNote } from "../../types/records";
+import { pharmacyApi, type Drug } from "../../services/pharmacy";
+import { laboratoryApi } from "../../services/laboratory";
+import { ApiError } from "../../services/api";
+import { drugLabel, findDrug } from "../../services/drugPick";
+import type { Priority } from "../../types/laboratory";
 import { latestTriage, loadTriage, triageFlags, triageText } from "../../types/triage";
-import { todayISO } from "../../types/billing";
 import { inputClass } from "./ui";
 
 interface Target {
@@ -31,12 +31,13 @@ interface RxDraft {
   key: number;
   drug: string;
   dose: string;
+  quantity: string;
   route: string;
   frequency: string;
   duration: string;
   instructions: string;
 }
-const blankRx = (key: number): RxDraft => ({ key, drug: "", dose: "", route: "Oral", frequency: FREQUENCIES[2], duration: "5 days", instructions: "" });
+const blankRx = (key: number): RxDraft => ({ key, drug: "", dose: "", quantity: "", route: "Oral", frequency: FREQUENCIES[2], duration: "5 days", instructions: "" });
 
 const SECTIONS = [
   { key: "complaint", label: "Presenting complaint", rows: 2, placeholder: "Why the patient came, and for how long" },
@@ -70,7 +71,11 @@ export default function ConsultationNote({
   const triage = useMemo(() => latestTriage(loadTriage(), appointment.id), [appointment.id]);
   const priceList = usePriceList();
   const catalog = useMemo(() => priceList.items.filter((p) => p.category === "Laboratory"), [priceList.items]);
-  const drugNames = useMemo(() => loadDrugs().map((d) => d.name).sort(), []);
+  const [drugs, setDrugs] = useState<Drug[]>([]);
+  useEffect(() => {
+    if (!canPrescribe(user)) return;
+    pharmacyApi.drugs({ limit: 500 }).then(setDrugs).catch(() => setError("Could not load the drug list from the pharmacy."));
+  }, [user]);
   const mayOrderLabs = can("Laboratory", "create");
   const mayPrescribe = canPrescribe(user);
   const [labFilter, setLabFilter] = useState("");
@@ -80,15 +85,23 @@ export default function ConsultationNote({
   const [complete, setComplete] = useState(appointment.status !== "Completed");
   const [lock, setLock] = useState(false);
   const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
 
   const allergies = patient ? allergyList(patient) : [];
 
-  const submit = (e: FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     if (!patient) return setError(patientLoading ? "Still loading the patient. Try again in a moment." : patientError || "This patient is no longer on the register.");
     if (!v.diagnosis.trim() && !v.exam.trim() && !v.complaint.trim()) return setError("Write at least the complaint, findings or diagnosis.");
     const rxFilled = rxRows.filter((r) => r.drug.trim());
     if (rxFilled.some((r) => !r.dose.trim())) return setError("Every drug needs a dose.");
+    const picked = rxFilled.map((r) => ({ r, drug: findDrug(drugs, r.drug), qty: Number(r.quantity) }));
+    const unknown = picked.find((p) => !p.drug);
+    if (unknown) return setError(`Choose "${unknown.r.drug.trim()}" from the pharmacy drug list.`);
+    if (picked.some((p) => !Number.isInteger(p.qty) || p.qty < 1)) return setError("Enter the quantity to dispense for every drug, e.g. 10.");
+    const drugIds = picked.map((p) => p.drug!.id);
+    if (new Set(drugIds).size !== drugIds.length) return setError("The same drug is listed twice. Combine it into one line.");
     const clash = rxFilled.find((r) => allergyMatch(r.drug, allergies));
     if (clash && !window.confirm(`${patient.name} has a recorded allergy (${allergies.join(", ")}) that may match ${clash.drug}. Prescribe anyway?`)) return;
 
@@ -98,7 +111,7 @@ export default function ConsultationNote({
       .join("\n\n");
     const orders = [
       chosenTests.length ? `Lab tests requested (${priority.toLowerCase()}): ${chosenTests.map((t) => t.name).join(", ")}` : "",
-      ...rxFilled.map((r) => `Prescribed: ${r.drug.trim()} ${r.dose.trim()} ${r.route}, ${r.frequency}, ${r.duration.trim() || "until review"}${r.instructions.trim() ? `. ${r.instructions.trim()}` : ""}`),
+      ...picked.map(({ r, drug, qty }) => `Prescribed: ${drugLabel(drug!)} ${r.dose.trim()} ${r.route}, ${r.frequency}, ${r.duration.trim() || "until review"}, quantity ${qty}${r.instructions.trim() ? `. ${r.instructions.trim()}` : ""}`),
     ].filter(Boolean);
     const text = [triage ? `Vitals at triage (${triage.by}): ${triageText(triage)}` : "", body, orders.length ? `Orders:\n${orders.join("\n")}` : ""].filter(Boolean).join("\n\n");
     const now = Date.now();
@@ -115,37 +128,46 @@ export default function ConsultationNote({
       ...(lock ? { locked: true, lockLog: [{ at: now, by: me, action: "locked" as const }] } : {}),
     };
 
-    // Lab order: goes to the laboratory queue and onto the invoice. TODO: POST /lab-orders via a services/ call
-    if (chosenTests.length) {
-      const existing = loadLabOrders();
-      const order: LabOrder = {
-        id: nextLabId(existing),
-        patientId: patient.id,
-        patient: patient.name,
-        requestedBy: appointment.doctor,
-        date: todayISO(),
-        priority,
-        status: "Pending",
-        clinicalNote: v.diagnosis.trim() || v.complaint.trim() || undefined,
-        appointmentId: appointment.id,
-        tests: chosenTests.map((p) => ({ id: p.id, name: p.name, price: p.price })),
-      };
-      saveStore(STORE_KEYS.labOrders, [order, ...existing]);
-      chargeLabOrder(order);
-      logAudit({ action: "Create", module: "Laboratory", summary: `Ordered ${chosenTests.length} lab test${chosenTests.length === 1 ? "" : "s"} for ${patient.name} (${patient.id}) from appointment ${appointment.id}` });
+    setBusy(true);
+    setError("");
+    let labPlaced = false;
+    try {
+      // Lab order: saved on the server, which also puts the tests on the patient's invoice in the same step.
+      if (chosenTests.length) {
+        await laboratoryApi.create({
+          patientId: patient.id,
+          priority: priority === "Urgent" ? "Urgent" : "Routine",
+          clinicalNotes: v.diagnosis.trim() || v.complaint.trim() || undefined,
+          testIds: chosenTests.map((p) => String(p.id)),
+        });
+        labPlaced = true;
+        setLabPicked([]); // so trying again after a later failure can't order the same tests twice
+      }
+      // Prescriptions: saved on the server, they wait in the pharmacy queue and are billed when dispensed.
+      if (picked.length) {
+        await pharmacyApi.prescribe({
+          patientId: patient.id,
+          items: picked.map(({ r, drug, qty }) => ({
+            drugId: drug!.id,
+            dose: r.dose.trim(),
+            frequency: r.frequency,
+            duration: r.duration.trim() || undefined,
+            quantity: qty,
+            instructions: [r.route !== "Oral" ? `Route: ${r.route}.` : "", r.instructions.trim()].filter(Boolean).join(" ") || undefined,
+          })),
+        });
+      }
+    } catch (err) {
+      setBusy(false);
+      return setError(`${err instanceof ApiError ? err.message : "Could not save the orders."}${labPlaced ? " The lab order was already placed, so don't order those tests again." : ""}`);
     }
-    // Prescriptions: go to the chart (and the nurses' round if admitted) and wait in the pharmacy queue.
+    // TODO: POST the note itself via a services/ call (notes are still kept in the browser only).
     const rec = loadRecords();
-    const prescriptions: Prescription[] = rxFilled.map((r) => ({
-      id: uid(), patientId: patient.id, drug: r.drug.trim(), dose: r.dose.trim(), route: r.route, frequency: r.frequency, duration: r.duration.trim() || "Until review",
-      instructions: r.instructions.trim(), prescribedAt: now, prescribedBy: me, status: "Active", appointmentId: appointment.id, toDispense: true,
-    }));
-    // TODO: POST /patients/:id/notes and /prescriptions via a services/ call
-    saveRecords({ ...rec, notes: [...rec.notes, note], prescriptions: [...rec.prescriptions, ...prescriptions] });
+    saveRecords({ ...rec, notes: [...rec.notes, note] });
     // The note text itself is never written to the audit log.
     logAudit({ action: "Create", module: "Clinical notes", summary: `Wrote a consultation note for ${patient.name} (${patient.id}) from appointment ${appointment.id}${lock ? " and locked it" : ""}` });
-    if (prescriptions.length) logAudit({ action: "Create", module: "Prescriptions", summary: `Prescribed ${prescriptions.length} drug${prescriptions.length === 1 ? "" : "s"} for ${patient.name} (${patient.id}) from appointment ${appointment.id}` });
-    const bits = [chosenTests.length && `${chosenTests.length} lab test${chosenTests.length === 1 ? "" : "s"} ordered`, prescriptions.length && `${prescriptions.length} drug${prescriptions.length === 1 ? "" : "s"} sent to pharmacy`].filter(Boolean);
+    setBusy(false);
+    const bits = [chosenTests.length && `${chosenTests.length} lab test${chosenTests.length === 1 ? "" : "s"} ordered`, picked.length && `${picked.length} drug${picked.length === 1 ? "" : "s"} sent to pharmacy`].filter(Boolean);
     onSaved(complete, `Consultation note saved to ${patient.name}'s chart${bits.length ? `; ${bits.join(", ")}` : ""}.`);
   };
 
@@ -227,16 +249,17 @@ export default function ConsultationNote({
         {mayPrescribe && (
           <fieldset className="space-y-3 rounded-lg border border-slate-200 p-4">
             <legend className="px-1 text-sm font-semibold text-slate-700">Prescribe</legend>
-            <datalist id="consult-drugs">{drugNames.map((d) => <option key={d} value={d} />)}</datalist>
+            <datalist id="consult-drugs">{drugs.map((d) => <option key={d.id} value={drugLabel(d)} />)}</datalist>
             {rxRows.map((r) => {
               const set = (patch: Partial<RxDraft>) => setRxRows((rows) => rows.map((x) => (x.key === r.key ? { ...x, ...patch } : x)));
               const hit = allergyMatch(r.drug, allergies);
               return (
                 <div key={r.key} className="grid gap-2 rounded-lg bg-slate-50 p-3 sm:grid-cols-6">
                   <input className={`${inputClass} sm:col-span-3`} list="consult-drugs" placeholder="Drug" aria-label="Drug" value={r.drug} onChange={(e) => set({ drug: e.target.value })} />
-                  <input className={`${inputClass} sm:col-span-1`} placeholder="Dose" aria-label="Dose" value={r.dose} onChange={(e) => set({ dose: e.target.value })} />
-                  <select className={`${inputClass} sm:col-span-2`} aria-label="Route" value={r.route} onChange={(e) => set({ route: e.target.value })}>{RX_ROUTES.map((x) => <option key={x}>{x}</option>)}</select>
-                  <select className={`${inputClass} sm:col-span-3`} aria-label="Frequency" value={r.frequency} onChange={(e) => set({ frequency: e.target.value })}>{FREQUENCIES.map((x) => <option key={x}>{x}</option>)}</select>
+                  <input className={`${inputClass} sm:col-span-2`} placeholder="Dose" aria-label="Dose" value={r.dose} onChange={(e) => set({ dose: e.target.value })} />
+                  <input className={`${inputClass} sm:col-span-1`} inputMode="numeric" placeholder="Qty" aria-label="Quantity to dispense" value={r.quantity} onChange={(e) => set({ quantity: e.target.value })} />
+                  <select className={`${inputClass} sm:col-span-1`} aria-label="Route" value={r.route} onChange={(e) => set({ route: e.target.value })}>{RX_ROUTES.map((x) => <option key={x}>{x}</option>)}</select>
+                  <select className={`${inputClass} sm:col-span-2`} aria-label="Frequency" value={r.frequency} onChange={(e) => set({ frequency: e.target.value })}>{FREQUENCIES.map((x) => <option key={x}>{x}</option>)}</select>
                   <input className={`${inputClass} sm:col-span-2`} placeholder="Duration, e.g. 5 days" aria-label="Duration" value={r.duration} onChange={(e) => set({ duration: e.target.value })} />
                   <button type="button" onClick={() => setRxRows((rows) => rows.filter((x) => x.key !== r.key))} className="rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs font-medium text-rose-600 hover:bg-rose-50 sm:col-span-1">Remove</button>
                   <input className={`${inputClass} sm:col-span-6`} placeholder="Instructions for the patient or nurse (optional)" aria-label="Instructions" value={r.instructions} onChange={(e) => set({ instructions: e.target.value })} />
@@ -245,7 +268,7 @@ export default function ConsultationNote({
               );
             })}
             <button type="button" onClick={() => setRxRows((rows) => [...rows, blankRx((rows[rows.length - 1]?.key ?? 0) + 1)])} className="text-sm font-medium text-blue-600 hover:underline">+ Add a drug</button>
-            <p className="text-xs text-slate-500">Goes to the pharmacy's waiting list. If the patient is admitted, it also appears on the nurses' medication round.</p>
+            <p className="text-xs text-slate-500">Goes to the pharmacy's waiting list and is added to the patient's invoice when it is dispensed.</p>
           </fieldset>
         )}
 
@@ -263,7 +286,7 @@ export default function ConsultationNote({
         {error && <p role="alert" className="text-sm text-rose-600">{error}</p>}
         <div className="flex justify-end gap-3">
           <button type="button" onClick={onClose} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50">Cancel</button>
-          <button type="submit" className="rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700">Save note</button>
+          <button type="submit" disabled={busy} className="rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-60">{busy ? "Saving..." : "Save note"}</button>
         </div>
       </form>
     </Modal>
