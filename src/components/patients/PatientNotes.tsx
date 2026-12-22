@@ -14,11 +14,11 @@ import {
   isNoteLocked,
   lockSummary,
   toLocalInput,
+  uid,
   type ClinicalNote,
   type NoteCategory,
+  type PatientRecords,
 } from "../../types/records";
-import { notesApi } from "../../services/notes";
-import { ApiError } from "../../services/api";
 import { Field, WhenField, inputClass } from "./ui";
 
 const categoryStyle: Record<NoteCategory, string> = {
@@ -33,9 +33,8 @@ const categoryStyle: Record<NoteCategory, string> = {
 
 interface Props {
   patient: Patient;
-  notes: ClinicalNote[];
-  reload: () => Promise<void>;
-  loading: boolean;
+  rec: PatientRecords;
+  commit: (r: PatientRecords) => void;
   me: string;
   myRole: string;
   canAdd: boolean;
@@ -289,7 +288,7 @@ function NoteView({
 }
 
 // ---------- Notes tab ----------
-export default function PatientNotes({ patient, notes, reload, loading, me, myRole, canAdd, say }: Props) {
+export default function PatientNotes({ patient, rec, commit, me, myRole, canAdd, say }: Props) {
   const { user } = useAuth();
   const isAdmin = !!user?.isAdmin;
   const clinician = canPrescribe(user);
@@ -310,7 +309,7 @@ export default function PatientNotes({ patient, notes, reload, loading, me, myRo
   const [printing, setPrinting] = useState<ClinicalNote[] | null>(null);
   const [menu, setMenu] = useState(false);
 
-  const mine = useMemo(() => notes.filter((n) => n.patientId === patient.id), [notes, patient.id]);
+  const mine = useMemo(() => rec.notes.filter((n) => n.patientId === patient.id), [rec.notes, patient.id]);
   const roots = mine.filter((n) => !n.addendumTo);
   const addendaOf = (id: string) => mine.filter((n) => n.addendumTo === id).sort((a, b) => a.recordedAt - b.recordedAt);
 
@@ -322,7 +321,7 @@ export default function PatientNotes({ patient, notes, reload, loading, me, myRo
     .sort((a, b) => b.at - a.at);
 
   const myOpen = roots.filter((n) => !isNoteLocked(n) && n.author === me);
-  const viewing = viewId ? notes.find((n) => n.id === viewId) ?? null : null;
+  const viewing = viewId ? rec.notes.find((n) => n.id === viewId) ?? null : null;
   const viewingCategory = viewing?.category;
   useEffect(() => {
     if (viewId && viewingCategory) logAudit({ action: "View", module: "Clinical notes", summary: `Opened a ${viewingCategory.toLowerCase()} for ${patient.name} (${patient.id})` });
@@ -333,90 +332,63 @@ export default function PatientNotes({ patient, notes, reload, loading, me, myRo
     window.setTimeout(() => say(""), 3000);
   };
 
-  const [busy, setBusy] = useState(false);
-  const fail = (e: unknown, fallback: string) => say(e instanceof ApiError ? e.message : fallback);
+  const replace = (id: string, fn: (n: ClinicalNote) => ClinicalNote) => commit({ ...rec, notes: rec.notes.map((n) => (n.id === id ? fn(n) : n)) });
+  const lockEvent = (action: "locked" | "unlocked", reason?: string) => ({ at: Date.now(), by: me, action, reason });
 
   const canEditNote = (n: ClinicalNote) => canAdd && !isNoteLocked(n) && (n.author === me || isAdmin);
   const canLockNote = (n: ClinicalNote) => !isNoteLocked(n) && (n.author === me || clinician);
 
-  // Every change is saved to the database first, then the list is read back, so what is on screen is what is stored.
-  const add = async (e: FormEvent) => {
+  const make = (t: string, cat: NoteCategory, at: number, addendumTo?: string, locked?: boolean): ClinicalNote => ({
+    id: uid(), patientId: patient.id, at, recordedAt: Date.now(), category: cat, text: t.trim(), author: me, authorRole: myRole, addendumTo,
+    ...(locked ? { locked: true, lockLog: [lockEvent("locked")] } : {}),
+  });
+
+  const add = (e: FormEvent) => {
     e.preventDefault();
-    if (busy) return;
     const at = fromLocalInput(when);
     if (!text.trim()) return setError("Write the note first.");
     if (!Number.isFinite(at)) return setError("Enter a valid date and time.");
     if (at > Date.now() + 60_000) return setError("The date and time can't be in the future.");
-    setBusy(true);
-    try {
-      await notesApi.create({ patientId: patient.id, category, text: text.trim(), at, locked: lockOnSave || undefined, authorRole: myRole || undefined });
-      setText("");
-      setWhen(toLocalInput(Date.now()));
-      setError("");
-      await reload();
-      flash(lockOnSave ? "Note saved and locked." : "Note saved.");
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not save the note.");
-    } finally {
-      setBusy(false);
-    }
+    // TODO: POST /patients/:id/notes via a services/ call
+    commit({ ...rec, notes: [...rec.notes, make(text, category, at, undefined, lockOnSave)] });
+    setText("");
+    setWhen(toLocalInput(Date.now()));
+    setError("");
+    flash(lockOnSave ? "Note saved and locked." : "Note saved.");
   };
 
-  const addAddendum = async (parent: ClinicalNote) => {
+  const addAddendum = (parent: ClinicalNote) => {
     if (!addendumText.trim()) return;
-    try {
-      await notesApi.create({ patientId: patient.id, category: parent.category, text: addendumText.trim(), addendumTo: parent.id, authorRole: myRole || undefined });
-      setAddendumFor(null);
-      setAddendumText("");
-      await reload();
-      flash("Addendum saved.");
-    } catch (err) {
-      fail(err, "Could not save the addendum.");
-    }
+    commit({ ...rec, notes: [...rec.notes, make(addendumText, parent.category, Date.now(), parent.id)] });
+    setAddendumFor(null);
+    setAddendumText("");
+    flash("Addendum saved.");
   };
 
-  const edit = async (n: ClinicalNote, newText: string, newCategory: NoteCategory) => {
+  const edit = (n: ClinicalNote, newText: string, newCategory: NoteCategory) => {
     if (newText === n.text && newCategory === n.category) return;
-    try {
-      await notesApi.edit(n.id, { text: newText, category: newCategory }); // the server keeps the earlier version
-      await reload();
-      flash("Note updated. The earlier version is kept in its history.");
-    } catch (err) {
-      fail(err, "Could not update the note.");
-      await reload();
-    }
+    // TODO: PUT /notes/:id via a services/ call (server keeps the revision history)
+    replace(n.id, (x) => ({ ...x, text: newText, category: newCategory, revisions: [...(x.revisions ?? []), { at: Date.now(), by: me, text: x.text, category: x.category }] }));
+    flash("Note updated. The earlier version is kept in its history.");
   };
 
-  const lock = async (n: ClinicalNote) => {
-    try {
-      await notesApi.lock(n.id);
-      await reload();
-      flash("Note locked.");
-    } catch (err) {
-      fail(err, "Could not lock the note.");
-      await reload();
-    }
+  const lock = (n: ClinicalNote) => {
+    // TODO: POST /notes/:id/lock via a services/ call
+    replace(n.id, (x) => ({ ...x, locked: true, lockLog: [...(x.lockLog ?? []), lockEvent("locked")] }));
+    flash("Note locked.");
   };
 
-  const unlock = async (n: ClinicalNote, reason: string) => {
-    try {
-      await notesApi.unlock(n.id, reason); // administrators only
-      await reload();
-      flash("Note unlocked.");
-    } catch (err) {
-      fail(err, "Could not unlock the note.");
-    }
+  const unlock = (n: ClinicalNote, reason: string) => {
+    // TODO: POST /notes/:id/unlock via a services/ call (administrators only)
+    replace(n.id, (x) => ({ ...x, locked: false, lockLog: [...(x.lockLog ?? []), lockEvent("unlocked", reason)] }));
+    flash("Note unlocked.");
   };
 
-  const lockAllMine = async () => {
+  const lockAllMine = () => {
     if (myOpen.length === 0 || !window.confirm(`Lock ${myOpen.length} of your open note${myOpen.length === 1 ? "" : "s"}? Locked notes can only be corrected with an addendum.`)) return;
-    try {
-      await Promise.all(myOpen.map((n) => notesApi.lock(n.id)));
-      flash(`${myOpen.length} note${myOpen.length === 1 ? "" : "s"} locked.`);
-    } catch (err) {
-      fail(err, "Could not lock all of your notes.");
-    }
-    await reload();
+    const ids = new Set(myOpen.map((n) => n.id));
+    commit({ ...rec, notes: rec.notes.map((n) => (ids.has(n.id) ? { ...n, locked: true, lockLog: [...(n.lockLog ?? []), lockEvent("locked")] } : n)) });
+    flash(`${ids.size} note${ids.size === 1 ? "" : "s"} locked.`);
   };
 
   const fileName = (suffix = "") => `notes-${patient.id}${suffix}-${todayISO()}.txt`;

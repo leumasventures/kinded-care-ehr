@@ -6,7 +6,7 @@ import ConsultationNote from "../components/patients/ConsultationNote";
 import TriageForm from "../components/patients/TriageForm";
 import { loadLabOrders } from "../types/laboratory";
 import { loadTriage } from "../types/triage";
-import { notesApi } from "../services/notes";
+import { loadRecords } from "../types/records";
 import PatientPicker from "../components/patients/PatientPicker";
 import type { Patient } from "../types/patients";
 import { readPatientCache } from "../services/patients";
@@ -308,11 +308,7 @@ export default function Appointments() {
 
   const nowTime = nowHHmm();
   // Visits that already have a consultation note (re-read after each save).
-  const [notedIds, setNotedIds] = useState<string[]>([]);
-  useEffect(() => {
-    notesApi.noted().then(setNotedIds).catch(() => setNotedIds([]));
-  }, [noteTick]);
-  const noted = useMemo(() => new Set(notedIds), [notedIds]);
+  const noted = useMemo(() => new Set((loadRecords()?.notes ?? []).filter((n) => n.appointmentId).map((n) => n.appointmentId)), [noteTick]); // eslint-disable-line react-hooks/exhaustive-deps
   const triaged = useMemo(() => new Set((loadTriage() ?? []).map((t) => t.appointmentId)), [noteTick]); // eslint-disable-line react-hooks/exhaustive-deps
   // Lab orders raised from each visit, so the doctor can see when results are back.
   const labsByVisit = useMemo(() => {

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { FileText, FlaskConical, Pencil, Plus, Search, X } from "lucide-react";
 import { laboratoryApi } from "../services/laboratory";
 import { ApiError } from "../services/api";
+import { postLabResultToChart } from "../services/clinical";
 import { useAuth } from "../context/AuthContext";
 import Modal from "../components/billing/Modal";
 import PatientPicker from "../components/patients/PatientPicker";
@@ -300,7 +301,7 @@ export default function Laboratory() {
       const { order } = await laboratoryApi.results(target.id, payload);
       const done: LabOrder = { ...target, ...order, tests, status: "Ready", reportedOn: todayISO() } as LabOrder;
       setOrders((prev) => prev.map((o) => (o.id === target.id ? done : o)));
-      // The server posts the results to the patient's chart in the same step as saving them.
+      postLabResultToChart(done, { name: user?.name ?? "Laboratory", role: user?.roleName ?? "" });
       say(`Results saved and posted to ${target.patient}'s chart.`);
       setModal(null);
     } catch (e) {

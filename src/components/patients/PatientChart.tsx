@@ -5,7 +5,6 @@ import { Field, WhenField, inputClass } from "./ui";
 import { useAuth } from "../../context/AuthContext";
 import { diffById, logAudit } from "../../services/audit";
 import { pharmacyApi, type Drug, type Prescription as RxRow } from "../../services/pharmacy";
-import { notesApi } from "../../services/notes";
 import { ApiError } from "../../services/api";
 import { drugLabel, findDrug } from "../../services/drugPick";
 import { allergyList, type Patient } from "../../types/patients";
@@ -21,7 +20,6 @@ import {
   toLocalInput,
   uid,
   type AdminOutcome,
-  type ClinicalNote,
   type PatientRecords,
   type Prescription,
 } from "../../types/records";
@@ -36,27 +34,6 @@ export default function PatientChart({ patient, tab }: { patient: Patient; tab: 
   const { user, can } = useAuth();
   const [rec, setRec] = useState<PatientRecords>(loadRecords);
   const [message, setMessage] = useState("");
-
-  // Notes live in the database. The list is read again after every change.
-  const [notes, setNotes] = useState<ClinicalNote[]>([]);
-  const [notesLoading, setNotesLoading] = useState(true);
-  const [notesError, setNotesError] = useState("");
-  const reloadNotes = async () => {
-    try {
-      setNotes(await notesApi.list({ patientId: patient.id }));
-      setNotesError("");
-    } catch (e) {
-      setNotesError(e instanceof ApiError ? e.message : "Could not load this patient's notes.");
-    } finally {
-      setNotesLoading(false);
-    }
-  };
-  useEffect(() => {
-    setNotes([]);
-    setNotesLoading(true);
-    void reloadNotes();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [patient.id]);
 
   // Records what changed (never the clinical text itself) so the audit log can show who documented what.
   const audit = (prev: PatientRecords, next: PatientRecords) => {
@@ -95,14 +72,7 @@ export default function PatientChart({ patient, tab }: { patient: Patient; tab: 
     <div className="space-y-4">
       {message && <p role="status" className="rounded-lg bg-slate-800 px-4 py-2 text-sm text-white">{message}</p>}
       {tab === "notes" ? (
-        <>
-          {notesError && (
-            <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-2 text-sm text-rose-700">
-              {notesError} <button type="button" className="ml-2 underline" onClick={() => void reloadNotes()}>Try again</button>
-            </p>
-          )}
-          <PatientNotes patient={patient} notes={notes} reload={reloadNotes} loading={notesLoading} me={me} myRole={myRole} canAdd={can("Patients", "create") || canPrescribe(user)} say={setMessage} />
-        </>
+        <PatientNotes patient={patient} rec={rec} commit={commit} me={me} myRole={myRole} canAdd={can("Patients", "create")} say={setMessage} />
       ) : (
         <Medications patient={patient} allergies={allergies} rec={rec} commit={commit} me={me} myRole={myRole} say={setMessage} />
       )}
