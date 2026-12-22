@@ -244,8 +244,8 @@ export default function Laboratory() {
       (a, b) =>
         statusWeight[a.status] - statusWeight[b.status] ||
         Number(b.priority === "Urgent") - Number(a.priority === "Urgent") ||
-        b.date.localeCompare(a.date) ||
-        b.id.localeCompare(a.id)
+        String(b.date ?? "").localeCompare(String(a.date ?? "")) ||
+        String(b.id ?? "").localeCompare(String(a.id ?? ""))
     );
 
   const target = modal && modal.type !== "new" ? orders.find((o) => o.id === modal.id) : undefined;
