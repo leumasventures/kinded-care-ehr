@@ -6,6 +6,7 @@ import { useAuth } from "../../context/AuthContext";
 import { diffById, logAudit } from "../../services/audit";
 import { pharmacyApi, type Drug, type Prescription as RxRow } from "../../services/pharmacy";
 import { ApiError } from "../../services/api";
+import { nursingApi } from "../../services/nursing";
 import { drugLabel, findDrug } from "../../services/drugPick";
 import { allergyList, type Patient } from "../../types/patients";
 import {
@@ -18,8 +19,8 @@ import {
   loadRecords,
   saveRecords,
   toLocalInput,
-  uid,
   type AdminOutcome,
+  type Administration,
   type PatientRecords,
   type Prescription,
 } from "../../types/records";
@@ -91,7 +92,7 @@ type Shared = {
 
 const FREQ_HOURS: Record<string, number> = { "Every 8 hours": 8, "Every 12 hours": 12 };
 
-function Medications({ patient, allergies, rec, commit, me, myRole, say }: Shared & { allergies: string[] }) {
+function Medications({ patient, allergies, me, myRole, say }: Shared & { allergies: string[] }) {
   const { user, can } = useAuth();
   const prescriber = canPrescribe(user);
   const canGive = can("Nursing", "create") || prescriber;
@@ -157,7 +158,21 @@ function Medications({ patient, allergies, rec, commit, me, myRole, say }: Share
   const mineRx = serverRx;
   const active = mineRx.filter((r) => r.status === "Active").sort((a, b) => b.prescribedAt - a.prescribedAt);
   const stopped = mineRx.filter((r) => r.status === "Stopped").sort((a, b) => b.prescribedAt - a.prescribedAt);
-  const log = rec.administrations.filter((a) => a.patientId === patient.id).sort((a, b) => b.at - a.at);
+  // Doses given are saved by the server, so the nurses' round and this chart show the same record.
+  const [adminLog, setAdminLog] = useState<Administration[]>([]);
+  const reloadLog = async () => {
+    try {
+      setAdminLog(await nursingApi.administrations(patient.id));
+    } catch (e) {
+      say(e instanceof ApiError ? e.message : "Could not load the administration log.");
+    }
+  };
+  useEffect(() => {
+    setAdminLog([]);
+    void reloadLog();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [patient.id]);
+  const log = [...adminLog].sort((a, b) => b.at - a.at);
   const lastGiven = (rxId: string) => log.find((a) => a.prescriptionId === rxId && a.outcome === "Given");
 
   const allergyHit = allergyMatch(form.drug, allergies);
@@ -206,26 +221,20 @@ function Medications({ patient, allergies, rec, commit, me, myRole, say }: Share
     setGiveError("");
   };
 
-  const record = (r: Prescription) => {
+  const record = async (r: Prescription) => {
     const at = fromLocalInput(giveWhen);
     if (!Number.isFinite(at) || at > Date.now() + 60_000) return setGiveError("Enter a valid date and time that is not in the future.");
     if (at < r.prescribedAt) return setGiveError("This can't be earlier than the time it was prescribed.");
     if (outcome !== "Given" && !giveNote.trim()) return setGiveError(`Say why it was ${outcome.toLowerCase()}.`);
     const prev = lastGiven(r.id);
     if (outcome === "Given" && prev && Math.abs(at - prev.at) < 30 * 60_000 && !window.confirm(`${r.drug} was already given at ${fmtDateTime(prev.at)} by ${prev.administeredBy}. Record another dose?`)) return;
-    // TODO: POST /patients/:id/administrations via a services/ call
-    commit({
-      ...rec,
-      administrations: [
-        ...rec.administrations,
-        {
-          id: uid(), prescriptionId: r.id, patientId: patient.id, at, recordedAt: Date.now(), outcome,
-          drug: r.drug, dose: r.dose, route: r.route, prescribedBy: r.prescribedBy,
-          administeredBy: me, administeredRole: myRole, note: giveNote.trim() || undefined,
-        },
-      ],
-    });
+    try {
+      await nursingApi.giveDose({ prescriptionId: r.id, outcome, at, note: giveNote.trim() || undefined });
+    } catch (err) {
+      return setGiveError(err instanceof ApiError ? err.message : "Could not record the dose.");
+    }
     setGiving(null);
+    await reloadLog();
     flash(`${r.drug} ${outcome.toLowerCase()} recorded.`);
   };
 
