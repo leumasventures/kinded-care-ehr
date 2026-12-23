@@ -13,7 +13,8 @@ import { laboratoryApi } from "../../services/laboratory";
 import { ApiError } from "../../services/api";
 import { drugLabel, findDrug } from "../../services/drugPick";
 import type { Priority } from "../../types/laboratory";
-import { latestTriage, loadTriage, triageFlags, triageText } from "../../types/triage";
+import { triageFlags, triageText, type Triage } from "../../types/triage";
+import { triageApi } from "../../services/triage";
 import { inputClass } from "./ui";
 
 interface Target {
@@ -71,7 +72,15 @@ export default function ConsultationNote({
   const placed = useRef<string[]>([]);
 
   const [v, setV] = useState<Record<Key, string>>({ complaint: appointment.reason ?? "", history: "", exam: "", diagnosis: "", plan: "" });
-  const triage = useMemo(() => latestTriage(loadTriage(), appointment.id), [appointment.id]);
+  // The newest reading for this visit. "loading" and "failed" are kept apart from "none recorded".
+  const [triageState, setTriageState] = useState<Triage | "loading" | "failed" | "none">("loading");
+  useEffect(() => {
+    triageApi
+      .list(appointment.id)
+      .then((list) => setTriageState(list.find((t) => t.patientId === appointment.patientId) ?? "none"))
+      .catch(() => setTriageState("failed"));
+  }, [appointment.patientId, appointment.id]);
+  const triage = typeof triageState === "object" ? triageState : undefined;
   const priceList = usePriceList();
   const catalog = useMemo(() => priceList.items.filter((p) => p.category === "Laboratory"), [priceList.items]);
   const [drugs, setDrugs] = useState<Drug[]>([]);
@@ -96,6 +105,7 @@ export default function ConsultationNote({
     e.preventDefault();
     if (busy) return;
     if (!patient) return setError(patientLoading ? "Still loading the patient. Try again in a moment." : patientError || "This patient is no longer on the register.");
+    if (triageState === "loading") return setError("Still loading the check-in vitals. Try again in a moment.");
     if (!v.diagnosis.trim() && !v.exam.trim() && !v.complaint.trim()) return setError("Write at least the complaint, findings or diagnosis.");
     const rxFilled = rxRows.filter((r) => r.drug.trim());
     if (rxFilled.some((r) => !r.dose.trim())) return setError("Every drug needs a dose.");
@@ -195,7 +205,11 @@ export default function ConsultationNote({
             {triage.note && <p className="text-xs text-slate-500">Nurse: {triage.note}</p>}
           </div>
         ) : (
-          <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500">No vitals were recorded at check-in for this visit.</p>
+          <p className={`rounded-lg px-3 py-2 text-xs ${triageState === "failed" ? "bg-amber-50 text-amber-800" : "bg-slate-50 text-slate-500"}`}>
+            {triageState === "loading" && "Loading check-in vitals…"}
+            {triageState === "failed" && "Couldn't load the check-in vitals. They may have been recorded: ask the nurse before relying on this."}
+            {triageState === "none" && "No vitals were recorded at check-in for this visit."}
+          </p>
         )}
 
         {SECTIONS.map((s) => (

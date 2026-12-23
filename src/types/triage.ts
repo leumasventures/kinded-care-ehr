@@ -19,10 +19,6 @@ export interface Triage {
   note?: string;
 }
 
-// TODO: replace with services/ calls (POST /appointments/:id/triage, GET /appointments/:id/triage).
-export const loadTriage = (): Triage[] => [];
-export const saveTriage = (_list: Triage[]) => {};
-
 export const latestTriage = (list: Triage[], appointmentId: string) =>
   list.filter((t) => t.appointmentId === appointmentId).sort((a, b) => b.at - a.at)[0];
 

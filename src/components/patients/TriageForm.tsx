@@ -2,9 +2,8 @@ import { useState, type FormEvent } from "react";
 import { AlertTriangle } from "lucide-react";
 import Modal from "../billing/Modal";
 import { useAuth } from "../../context/AuthContext";
-import { logAudit } from "../../services/audit";
-import { loadTriage, saveTriage, triageFlags, type Triage } from "../../types/triage";
-import { uid } from "../../types/records";
+import { triageApi } from "../../services/triage";
+import { triageFlags, type Triage } from "../../types/triage";
 import { inputClass } from "./ui";
 
 type Draft = Record<"temp" | "systolic" | "diastolic" | "pulse" | "resp" | "spo2" | "weight" | "height", string>;
@@ -33,17 +32,19 @@ export default function TriageForm({
   const [v, setV] = useState<Draft>({ temp: "", systolic: "", diastolic: "", pulse: "", resp: "", spo2: "", weight: "", height: "" });
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
 
   const num = (k: keyof Draft) => (v[k].trim() === "" ? undefined : Number(v[k]));
   const draft: Triage = {
-    id: uid(), appointmentId: appointment.id, patientId: appointment.patientId, at: Date.now(), by: user?.name ?? "Unknown", role: user?.roleName ?? "",
+    id: "", appointmentId: appointment.id, patientId: appointment.patientId, at: Date.now(), by: user?.name ?? "Unknown", role: user?.roleName ?? "",
     temp: num("temp"), systolic: num("systolic"), diastolic: num("diastolic"), pulse: num("pulse"), resp: num("resp"), spo2: num("spo2"), weight: num("weight"), height: num("height"),
     note: note.trim() || undefined,
   };
   const flags = triageFlags(draft);
 
-  const submit = (e: FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     for (const f of FIELDS) {
       const n = num(f.key);
       if (n !== undefined && (!Number.isFinite(n) || n < f.min || n > f.max)) return setError(`${f.label} should be between ${f.min} and ${f.max} ${f.unit}.`);
@@ -51,10 +52,16 @@ export default function TriageForm({
     if ((draft.systolic === undefined) !== (draft.diastolic === undefined)) return setError("Enter both blood pressure numbers, or neither.");
     if (draft.systolic !== undefined && draft.diastolic !== undefined && draft.diastolic >= draft.systolic) return setError("Diastolic pressure must be lower than systolic.");
     if (FIELDS.every((f) => num(f.key) === undefined)) return setError("Enter at least one reading.");
-    // TODO: POST /appointments/:id/triage via a services/ call
-    saveTriage([...loadTriage(), draft]);
-    logAudit({ action: "Create", module: "Triage", summary: `Recorded triage vitals for ${appointment.patient} (${appointment.patientId}), appointment ${appointment.id}` });
-    onSaved(draft);
+    setBusy(true);
+    setError("");
+    try {
+      const { id: _id, patientId: _patient, at: _at, by: _by, role: _role, ...readings } = draft;
+      onSaved(await triageApi.create(readings));
+    } catch (err) {
+      // The form stays open with everything typed, so nothing is lost.
+      setError(`Not saved. ${err instanceof Error ? err.message : "Please try again."}`);
+      setBusy(false);
+    }
   };
 
   return (
@@ -78,7 +85,7 @@ export default function TriageForm({
         {error && <p role="alert" className="text-sm text-rose-600">{error}</p>}
         <div className="flex justify-end gap-3">
           <button type="button" onClick={onClose} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50">Cancel</button>
-          <button type="submit" className="rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700">Save vitals</button>
+          <button type="submit" disabled={busy} className="rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-60">{busy ? "Saving…" : "Save vitals"}</button>
         </div>
       </form>
     </Modal>
