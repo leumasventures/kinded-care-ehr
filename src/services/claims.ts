@@ -1,56 +1,24 @@
 import { api } from "./api";
+import type { Claim } from "../types/claims";
+import type { Invoice } from "../types/billing";
 
-export interface ClaimLine {
-  invoiceId: string;
-  amount?: number;
-  [key: string]: unknown;
-}
-
-export interface Claim {
-  id: string;
-  number?: string;
+/** Unpaid invoices of one payer's patients that are not in a live claim. */
+export interface ClaimableGroup {
   payer: string;
-  status: string;
-  total: number;
-  approvedAmount?: number;
-  receivedAmount?: number;
-  reference?: string;
-  lines: ClaimLine[];
-  [key: string]: unknown;
+  payerType: string;
+  rows: { invoice: Invoice; memberId?: string; balance: number }[];
 }
 
-export interface ClaimInput {
-  payer: string;
-  invoiceIds: string[];
-  notes?: string;
-}
+type One = { claim: Claim };
 
-export interface ClaimFilters {
-  status?: string;
-  payer?: string;
-}
-
-function qs(f: ClaimFilters) {
-  const p = new URLSearchParams();
-  if (f.status) p.set("status", f.status);
-  if (f.payer) p.set("payer", f.payer);
-  const s = p.toString();
-  return s ? `?${s}` : "";
-}
-
+/** Claims live in the hospital database. The server checks every step, posts payments to the invoices and writes the audit log. */
 export const claimsApi = {
-  list: async (f: ClaimFilters = {}) =>
-    (await api.get<{ claims: Claim[] }>(`/claims${qs(f)}`)).claims,
-  claimable: async () =>
-    (await api.get<{ payers: { payer: string; invoices: unknown[] }[] }>("/claims/claimable")).payers,
-  get: async (id: string) => (await api.get<{ claim: Claim }>(`/claims/${id}`)).claim,
-  create: (data: ClaimInput) => api.post<{ claim: Claim }>("/claims", data),
-  submit: (id: string, data: { reference?: string } = {}) =>
-    api.post<{ claim: Claim }>(`/claims/${id}/submit`, data),
-  approve: (id: string, data: { approvedAmount: number }) =>
-    api.post<{ claim: Claim }>(`/claims/${id}/approve`, data),
-  reject: (id: string, data: { reason: string }) =>
-    api.post<{ claim: Claim }>(`/claims/${id}/reject`, data),
-  pay: (id: string, data: { amount: number; method?: string; reference?: string }) =>
-    api.post<{ claim: Claim }>(`/claims/${id}/payments`, data),
+  list: async () => (await api.get<{ claims: Claim[] }>("/claims")).claims,
+  claimable: async () => (await api.get<{ groups: ClaimableGroup[] }>("/claims/claimable")).groups,
+  create: async (data: { payer: string; payerType: string; invoiceIds: string[] }) => (await api.post<One>("/claims", data)).claim,
+  submit: (id: string, data: { submittedOn: string; reference?: string }) => api.post<One>(`/claims/${id}/submit`, data),
+  approve: (id: string, approvedAmount: number) => api.post<One>(`/claims/${id}/approve`, { approvedAmount }),
+  reject: (id: string, reason: string) => api.post<One>(`/claims/${id}/reject`, { reason }),
+  pay: (id: string, data: { amount: number; date: string; reference?: string }) => api.post<One>(`/claims/${id}/payments`, data),
+  remove: (id: string) => api.del(`/claims/${id}`),
 };

@@ -8,7 +8,7 @@ import { EmergencyBanner } from "./EmergencyAccess";
 
 // Pages whose records are already stored in the hospital database. Every other page still keeps its records in this browser
 // only, and says so, until it is moved over. (Check "/price-list" against the Price List path in App.tsx.)
-const ON_DATABASE = ["/admin", "/patients", "/price-list"];
+const ON_DATABASE = ["/admin", "/patients", "/price-list", "/claims"];
 
 export default function AppLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
