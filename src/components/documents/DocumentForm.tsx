@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import Modal from "../billing/Modal";
 import { useAuth } from "../../context/AuthContext";
 import { logAudit } from "../../services/audit";
@@ -6,7 +6,8 @@ import { addDaysISO, todayISO } from "../../types/billing";
 import { loadAdmissions, type Admission } from "../../types/admissions";
 import { daysBetween, loadDocuments, nextDocNumber, saveDocuments, type DocData, type DocType, type IssuedDoc, type MedLine } from "../../types/documents";
 import { allergyList, type Patient } from "../../types/patients";
-import { loadRecords, uid } from "../../types/records";
+import { clinicalNotesApi } from "../../services/clinicalNotes";
+import { loadRecords, uid, type ClinicalNote } from "../../types/records";
 import { inputClass } from "../patients/ui";
 
 function Field({ label, children, className = "" }: { label: string; children: ReactNode; className?: string }) {
@@ -39,10 +40,14 @@ export default function DocumentForm({
 
   const rx = useMemo(() => loadRecords().prescriptions.filter((r) => r.patientId === patient.id && r.status === "Active"), [patient.id]);
   const discharged = useMemo(() => loadAdmissions().filter((a) => a.patientId === patient.id && a.status === "Discharged").sort((a, b) => (b.dischargedOn ?? "").localeCompare(a.dischargedOn ?? "")), [patient.id]);
-  const latestNote = useMemo(
-    () => loadRecords().notes.filter((n) => n.patientId === patient.id && !n.addendumTo && (n.category === "Consultation" || n.category === "Progress note")).sort((a, b) => b.at - a.at)[0],
-    [patient.id]
-  );
+  const [latestNote, setLatestNote] = useState<ClinicalNote>();
+  useEffect(() => {
+    setLatestNote(undefined);
+    clinicalNotesApi
+      .list({ patientId: patient.id })
+      .then((list) => setLatestNote(list.find((n) => !n.addendumTo && (n.category === "Consultation" || n.category === "Progress note"))))
+      .catch(() => {}); // only the "start from the latest note" shortcut depends on this
+  }, [patient.id]);
 
   const [adm, setAdm] = useState<Admission | undefined>(discharged.find((a) => a.id === admissionId) ?? discharged[0]);
   const [picked, setPicked] = useState<string[]>(type === "Prescription" || type === "Discharge summary" ? rx.map((r) => r.id) : []);

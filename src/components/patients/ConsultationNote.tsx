@@ -1,13 +1,13 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { AlertTriangle } from "lucide-react";
 import Modal from "../billing/Modal";
 import { useAuth } from "../../context/AuthContext";
-import { logAudit } from "../../services/audit";
+import { clinicalNotesApi } from "../../services/clinicalNotes";
 import { ageLabel, allergyList } from "../../types/patients";
 import { usePatient } from "../../services/patients";
 import { usePriceList } from "../../services/priceList";
-import { FREQUENCIES, RX_ROUTES, allergyMatch, canPrescribe, fmtDateTime, loadRecords, saveRecords, uid, type ClinicalNote } from "../../types/records";
+import { FREQUENCIES, RX_ROUTES, allergyMatch, canPrescribe, fmtDateTime, type ClinicalNote } from "../../types/records";
 import { pharmacyApi, type Drug } from "../../services/pharmacy";
 import { laboratoryApi } from "../../services/laboratory";
 import { ApiError } from "../../services/api";
@@ -59,13 +59,16 @@ export default function ConsultationNote({
   onClose: () => void;
 }) {
   const { user, can } = useAuth();
-  const me = user?.name ?? "Unknown user";
-  const myRole = user?.roleName ?? "";
   const { patient, loading: patientLoading, error: patientError } = usePatient(appointment.patientId);
-  const earlier = useMemo(
-    () => loadRecords().notes.filter((n) => n.patientId === appointment.patientId && n.appointmentId === appointment.id && !n.addendumTo),
-    [appointment.patientId, appointment.id]
-  );
+  const [earlier, setEarlier] = useState<ClinicalNote[]>([]);
+  useEffect(() => {
+    clinicalNotesApi
+      .list({ appointmentId: appointment.id })
+      .then((list) => setEarlier(list.filter((n) => n.patientId === appointment.patientId && !n.addendumTo)))
+      .catch(() => setError("Couldn't check for an earlier note on this visit."));
+  }, [appointment.patientId, appointment.id]);
+  // Orders already sent. Kept so that retrying a failed note neither repeats them nor leaves them out of it.
+  const placed = useRef<string[]>([]);
 
   const [v, setV] = useState<Record<Key, string>>({ complaint: appointment.reason ?? "", history: "", exam: "", diagnosis: "", plan: "" });
   const triage = useMemo(() => latestTriage(loadTriage(), appointment.id), [appointment.id]);
@@ -109,28 +112,11 @@ export default function ConsultationNote({
     const body = SECTIONS.filter((s) => v[s.key].trim())
       .map((s) => `${s.label}:\n${v[s.key].trim()}`)
       .join("\n\n");
-    const orders = [
-      chosenTests.length ? `Lab tests requested (${priority.toLowerCase()}): ${chosenTests.map((t) => t.name).join(", ")}` : "",
-      ...picked.map(({ r, drug, qty }) => `Prescribed: ${drugLabel(drug!)} ${r.dose.trim()} ${r.route}, ${r.frequency}, ${r.duration.trim() || "until review"}, quantity ${qty}${r.instructions.trim() ? `. ${r.instructions.trim()}` : ""}`),
-    ].filter(Boolean);
-    const text = [triage ? `Vitals at triage (${triage.by}): ${triageText(triage)}` : "", body, orders.length ? `Orders:\n${orders.join("\n")}` : ""].filter(Boolean).join("\n\n");
-    const now = Date.now();
-    const note: ClinicalNote = {
-      id: uid(),
-      patientId: patient.id,
-      at: now,
-      recordedAt: now,
-      category: "Consultation",
-      text,
-      author: me,
-      authorRole: myRole,
-      appointmentId: appointment.id,
-      ...(lock ? { locked: true, lockLog: [{ at: now, by: me, action: "locked" as const }] } : {}),
-    };
+    const labLine = chosenTests.length ? `Lab tests requested (${priority.toLowerCase()}): ${chosenTests.map((t) => t.name).join(", ")}` : "";
+    const rxLines = picked.map(({ r, drug, qty }) => `Prescribed: ${drugLabel(drug!)} ${r.dose.trim()} ${r.route}, ${r.frequency}, ${r.duration.trim() || "until review"}, quantity ${qty}${r.instructions.trim() ? `. ${r.instructions.trim()}` : ""}`);
 
     setBusy(true);
     setError("");
-    let labPlaced = false;
     try {
       // Lab order: saved on the server, which also puts the tests on the patient's invoice in the same step.
       if (chosenTests.length) {
@@ -140,7 +126,7 @@ export default function ConsultationNote({
           clinicalNotes: v.diagnosis.trim() || v.complaint.trim() || undefined,
           testIds: chosenTests.map((p) => String(p.id)),
         });
-        labPlaced = true;
+        placed.current.push(labLine);
         setLabPicked([]); // so trying again after a later failure can't order the same tests twice
       }
       // Prescriptions: saved on the server, they wait in the pharmacy queue and are billed when dispensed.
@@ -156,16 +142,21 @@ export default function ConsultationNote({
             instructions: [r.route !== "Oral" ? `Route: ${r.route}.` : "", r.instructions.trim()].filter(Boolean).join(" ") || undefined,
           })),
         });
+        placed.current.push(...rxLines);
+        setRxRows([]);
       }
     } catch (err) {
       setBusy(false);
-      return setError(`${err instanceof ApiError ? err.message : "Could not save the orders."}${labPlaced ? " The lab order was already placed, so don't order those tests again." : ""}`);
+      return setError(`${err instanceof ApiError ? err.message : "Could not save the orders."}${placed.current.length ? " Orders already sent will not be sent again." : ""}`);
     }
-    // TODO: POST the note itself via a services/ call (notes are still kept in the browser only).
-    const rec = loadRecords();
-    saveRecords({ ...rec, notes: [...rec.notes, note] });
-    // The note text itself is never written to the audit log.
-    logAudit({ action: "Create", module: "Clinical notes", summary: `Wrote a consultation note for ${patient.name} (${patient.id}) from appointment ${appointment.id}${lock ? " and locked it" : ""}` });
+    const orders = placed.current;
+    const text = [triage ? `Vitals at triage (${triage.by}): ${triageText(triage)}` : "", body, orders.length ? `Orders:\n${orders.join("\n")}` : ""].filter(Boolean).join("\n\n");
+    try {
+      await clinicalNotesApi.create({ patientId: patient.id, category: "Consultation", text, appointmentId: appointment.id, locked: lock });
+    } catch (err) {
+      setBusy(false);
+      return setError(`The note was NOT saved. ${err instanceof ApiError ? err.message : ""}${orders.length ? " The orders were sent; press Save note again to save the note only." : ""}`);
+    }
     setBusy(false);
     const bits = [chosenTests.length && `${chosenTests.length} lab test${chosenTests.length === 1 ? "" : "s"} ordered`, picked.length && `${picked.length} drug${picked.length === 1 ? "" : "s"} sent to pharmacy`].filter(Boolean);
     onSaved(complete, `Consultation note saved to ${patient.name}'s chart${bits.length ? `; ${bits.join(", ")}` : ""}.`);

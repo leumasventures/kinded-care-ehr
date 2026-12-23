@@ -3,7 +3,7 @@ import { AlertTriangle, Ban, Pill, Plus, Syringe } from "lucide-react";
 import PatientNotes from "./PatientNotes";
 import { Field, WhenField, inputClass } from "./ui";
 import { useAuth } from "../../context/AuthContext";
-import { diffById, logAudit } from "../../services/audit";
+import { clinicalNotesApi } from "../../services/clinicalNotes";
 import { pharmacyApi, type Drug, type Prescription as RxRow } from "../../services/pharmacy";
 import { ApiError } from "../../services/api";
 import { nursingApi } from "../../services/nursing";
@@ -16,12 +16,10 @@ import {
   canPrescribe,
   fmtDateTime,
   fromLocalInput,
-  loadRecords,
-  saveRecords,
   toLocalInput,
   type AdminOutcome,
   type Administration,
-  type PatientRecords,
+  type ClinicalNote,
   type Prescription,
 } from "../../types/records";
 
@@ -33,36 +31,39 @@ const outcomeStyle: Record<AdminOutcome, string> = {
 
 export default function PatientChart({ patient, tab }: { patient: Patient; tab: "notes" | "medications" }) {
   const { user, can } = useAuth();
-  const [rec, setRec] = useState<PatientRecords>(loadRecords);
+  const [notes, setNotes] = useState<ClinicalNote[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [message, setMessage] = useState("");
 
-  // Records what changed (never the clinical text itself) so the audit log can show who documented what.
-  const audit = (prev: PatientRecords, next: PatientRecords) => {
-    const who = `${patient.name} (${patient.id})`;
-    const notes = diffById(prev.notes, next.notes, (a, b) => JSON.stringify(a) === JSON.stringify(b));
-    notes.created.forEach((n) =>
-      logAudit({ action: "Create", module: "Clinical notes", summary: `${n.addendumTo ? "Added addendum to a note for" : `Added ${n.category.toLowerCase()} for`} ${who}`, detail: n.locked ? "Locked when saved" : undefined })
-    );
-    notes.updated.forEach((n) => {
-      const old = prev.notes.find((x) => x.id === n.id);
-      if (!old) return;
-      if ((n.revisions?.length ?? 0) > (old.revisions?.length ?? 0)) logAudit({ action: "Update", module: "Clinical notes", summary: `Edited an open ${n.category.toLowerCase()} for ${who}`, detail: "Earlier version kept in the note's history" });
-      const lastLock = n.lockLog?.[n.lockLog.length - 1];
-      if ((n.lockLog?.length ?? 0) > (old.lockLog?.length ?? 0) && lastLock)
-        logAudit({ action: lastLock.action === "locked" ? "Lock" : "Unlock", module: "Clinical notes", summary: `${lastLock.action === "locked" ? "Locked" : "Unlocked"} a ${n.category.toLowerCase()} for ${who}`, detail: lastLock.reason });
-    });
-    const rx = diffById(prev.prescriptions, next.prescriptions, (a, b) => a.status === b.status);
-    rx.created.forEach((r) => logAudit({ action: "Create", module: "Medications", summary: `Prescribed ${r.drug} ${r.dose} (${r.route}) for ${who}`, detail: `${r.frequency}, ${r.duration}` }));
-    rx.updated.forEach((r) => logAudit({ action: "Update", module: "Medications", summary: `Stopped ${r.drug} for ${who}`, detail: r.stopReason }));
-    diffById(prev.administrations, next.administrations, () => true).created.forEach((a) =>
-      logAudit({ action: "Create", module: "Medications", summary: `Recorded ${a.drug} ${a.outcome.toLowerCase()} for ${who}`, detail: `Prescribed by ${a.prescribedBy}${a.note ? `\nNote: ${a.note}` : ""}` })
-    );
+  const reloadNotes = async () => {
+    try {
+      setNotes(await clinicalNotesApi.list({ patientId: patient.id }));
+      setLoadError("");
+    } catch (e) {
+      setLoadError(e instanceof ApiError ? e.message : "Could not load this patient's notes.");
+    } finally {
+      setLoading(false);
+    }
   };
+  useEffect(() => {
+    setNotes([]);
+    setLoading(true);
+    void reloadNotes();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [patient.id]);
 
-  const commit = (next: PatientRecords) => {
-    audit(rec, next);
-    setRec(next);
-    saveRecords(next);
+  /** Runs a change on the server, then re-reads the notes. Returns false, and says why, if it was not saved. */
+  const run = async (change: () => Promise<unknown>) => {
+    try {
+      await change();
+    } catch (e) {
+      window.alert(`Not saved. ${e instanceof ApiError ? e.message : "Something went wrong."}`);
+      await reloadNotes();
+      return false;
+    }
+    await reloadNotes();
+    return true;
   };
 
   const me = user?.name ?? "Unknown user";
@@ -72,10 +73,16 @@ export default function PatientChart({ patient, tab }: { patient: Patient; tab: 
   return (
     <div className="space-y-4">
       {message && <p role="status" className="rounded-lg bg-slate-800 px-4 py-2 text-sm text-white">{message}</p>}
-      {tab === "notes" ? (
-        <PatientNotes patient={patient} rec={rec} commit={commit} me={me} myRole={myRole} canAdd={can("Patients", "create")} say={setMessage} />
+      {tab !== "notes" ? (
+        <Medications patient={patient} allergies={allergies} me={me} myRole={myRole} say={setMessage} />
+      ) : loading ? (
+        <p className="px-4 py-6 text-sm text-slate-500">Loading notes…</p>
+      ) : loadError ? (
+        <p role="alert" className="rounded-lg bg-rose-50 px-4 py-3 text-sm text-rose-700">
+          {loadError} <button type="button" onClick={() => void reloadNotes()} className="font-medium underline">Try again</button>
+        </p>
       ) : (
-        <Medications patient={patient} allergies={allergies} rec={rec} commit={commit} me={me} myRole={myRole} say={setMessage} />
+        <PatientNotes patient={patient} notes={notes} run={run} me={me} canAdd={can("Patients", "create")} myRole={myRole} say={setMessage} />
       )}
     </div>
   );
@@ -83,8 +90,6 @@ export default function PatientChart({ patient, tab }: { patient: Patient; tab: 
 
 type Shared = {
   patient: Patient;
-  rec: PatientRecords;
-  commit: (r: PatientRecords) => void;
   me: string;
   myRole: string;
   say: (m: string) => void;

@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Download, Eye, FileText, Lock, LockOpen, Pencil, Plus, Printer, Search, X } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
 import { logAudit } from "../../services/audit";
+import { clinicalNotesApi } from "../../services/clinicalNotes";
 import Modal from "../billing/Modal";
 import { HOSPITAL, formatDate, todayISO } from "../../types/billing";
 import { ageLabel, allergyList, type Patient } from "../../types/patients";
@@ -14,10 +15,8 @@ import {
   isNoteLocked,
   lockSummary,
   toLocalInput,
-  uid,
   type ClinicalNote,
   type NoteCategory,
-  type PatientRecords,
 } from "../../types/records";
 import { Field, WhenField, inputClass } from "./ui";
 
@@ -33,8 +32,8 @@ const categoryStyle: Record<NoteCategory, string> = {
 
 interface Props {
   patient: Patient;
-  rec: PatientRecords;
-  commit: (r: PatientRecords) => void;
+  notes: ClinicalNote[];
+  run: (change: () => Promise<unknown>) => Promise<boolean>;
   me: string;
   myRole: string;
   canAdd: boolean;
@@ -173,7 +172,7 @@ function NoteView({
   canEditNote: boolean;
   canLockNote: boolean;
   isAdmin: boolean;
-  onEdit: (text: string, category: NoteCategory) => void;
+  onEdit: (text: string, category: NoteCategory) => Promise<boolean>;
   onLock: () => void;
   onUnlock: (reason: string) => void;
   onDownload: () => void;
@@ -188,10 +187,9 @@ function NoteView({
   const [reason, setReason] = useState("");
   const addenda = all.filter((a) => a.addendumTo === note.id).sort((a, b) => a.recordedAt - b.recordedAt);
 
-  const save = () => {
+  const save = async () => {
     if (!text.trim()) return;
-    onEdit(text.trim(), category);
-    setEditing(false);
+    if (await onEdit(text.trim(), category)) setEditing(false);
   };
 
   return (
@@ -288,7 +286,7 @@ function NoteView({
 }
 
 // ---------- Notes tab ----------
-export default function PatientNotes({ patient, rec, commit, me, myRole, canAdd, say }: Props) {
+export default function PatientNotes({ patient, notes, run, me, myRole, canAdd, say }: Props) {
   const { user } = useAuth();
   const isAdmin = !!user?.isAdmin;
   const clinician = canPrescribe(user);
@@ -309,7 +307,7 @@ export default function PatientNotes({ patient, rec, commit, me, myRole, canAdd,
   const [printing, setPrinting] = useState<ClinicalNote[] | null>(null);
   const [menu, setMenu] = useState(false);
 
-  const mine = useMemo(() => rec.notes.filter((n) => n.patientId === patient.id), [rec.notes, patient.id]);
+  const mine = useMemo(() => notes.filter((n) => n.patientId === patient.id), [notes, patient.id]);
   const roots = mine.filter((n) => !n.addendumTo);
   const addendaOf = (id: string) => mine.filter((n) => n.addendumTo === id).sort((a, b) => a.recordedAt - b.recordedAt);
 
@@ -321,7 +319,7 @@ export default function PatientNotes({ patient, rec, commit, me, myRole, canAdd,
     .sort((a, b) => b.at - a.at);
 
   const myOpen = roots.filter((n) => !isNoteLocked(n) && n.author === me);
-  const viewing = viewId ? rec.notes.find((n) => n.id === viewId) ?? null : null;
+  const viewing = viewId ? notes.find((n) => n.id === viewId) ?? null : null;
   const viewingCategory = viewing?.category;
   useEffect(() => {
     if (viewId && viewingCategory) logAudit({ action: "View", module: "Clinical notes", summary: `Opened a ${viewingCategory.toLowerCase()} for ${patient.name} (${patient.id})` });
@@ -332,63 +330,61 @@ export default function PatientNotes({ patient, rec, commit, me, myRole, canAdd,
     window.setTimeout(() => say(""), 3000);
   };
 
-  const replace = (id: string, fn: (n: ClinicalNote) => ClinicalNote) => commit({ ...rec, notes: rec.notes.map((n) => (n.id === id ? fn(n) : n)) });
-  const lockEvent = (action: "locked" | "unlocked", reason?: string) => ({ at: Date.now(), by: me, action, reason });
-
   const canEditNote = (n: ClinicalNote) => canAdd && !isNoteLocked(n) && (n.author === me || isAdmin);
   const canLockNote = (n: ClinicalNote) => !isNoteLocked(n) && (n.author === me || clinician);
 
-  const make = (t: string, cat: NoteCategory, at: number, addendumTo?: string, locked?: boolean): ClinicalNote => ({
-    id: uid(), patientId: patient.id, at, recordedAt: Date.now(), category: cat, text: t.trim(), author: me, authorRole: myRole, addendumTo,
-    ...(locked ? { locked: true, lockLog: [lockEvent("locked")] } : {}),
-  });
+  const [busy, setBusy] = useState(false);
 
-  const add = (e: FormEvent) => {
+  const add = async (e: FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     const at = fromLocalInput(when);
     if (!text.trim()) return setError("Write the note first.");
     if (!Number.isFinite(at)) return setError("Enter a valid date and time.");
     if (at > Date.now() + 60_000) return setError("The date and time can't be in the future.");
-    // TODO: POST /patients/:id/notes via a services/ call
-    commit({ ...rec, notes: [...rec.notes, make(text, category, at, undefined, lockOnSave)] });
+    setError("");
+    setBusy(true);
+    const ok = await run(() => clinicalNotesApi.create({ patientId: patient.id, category, text: text.trim(), at, locked: lockOnSave }));
+    setBusy(false);
+    if (!ok) return; // keep what was typed
     setText("");
     setWhen(toLocalInput(Date.now()));
-    setError("");
     flash(lockOnSave ? "Note saved and locked." : "Note saved.");
   };
 
-  const addAddendum = (parent: ClinicalNote) => {
-    if (!addendumText.trim()) return;
-    commit({ ...rec, notes: [...rec.notes, make(addendumText, parent.category, Date.now(), parent.id)] });
+  const addAddendum = async (parent: ClinicalNote) => {
+    if (!addendumText.trim() || busy) return;
+    setBusy(true);
+    const ok = await run(() => clinicalNotesApi.create({ patientId: patient.id, category: parent.category, text: addendumText.trim(), addendumTo: parent.id }));
+    setBusy(false);
+    if (!ok) return;
     setAddendumFor(null);
     setAddendumText("");
     flash("Addendum saved.");
   };
 
-  const edit = (n: ClinicalNote, newText: string, newCategory: NoteCategory) => {
-    if (newText === n.text && newCategory === n.category) return;
-    // TODO: PUT /notes/:id via a services/ call (server keeps the revision history)
-    replace(n.id, (x) => ({ ...x, text: newText, category: newCategory, revisions: [...(x.revisions ?? []), { at: Date.now(), by: me, text: x.text, category: x.category }] }));
-    flash("Note updated. The earlier version is kept in its history.");
+  const edit = async (n: ClinicalNote, newText: string, newCategory: NoteCategory) => {
+    if (newText === n.text && newCategory === n.category) return true;
+    const ok = await run(() => clinicalNotesApi.edit(n.id, { text: newText, category: newCategory }));
+    if (ok) flash("Note updated. The earlier version is kept in its history.");
+    return ok;
   };
 
-  const lock = (n: ClinicalNote) => {
-    // TODO: POST /notes/:id/lock via a services/ call
-    replace(n.id, (x) => ({ ...x, locked: true, lockLog: [...(x.lockLog ?? []), lockEvent("locked")] }));
-    flash("Note locked.");
+  const lock = async (n: ClinicalNote) => {
+    if (await run(() => clinicalNotesApi.lock(n.id))) flash("Note locked.");
   };
 
-  const unlock = (n: ClinicalNote, reason: string) => {
-    // TODO: POST /notes/:id/unlock via a services/ call (administrators only)
-    replace(n.id, (x) => ({ ...x, locked: false, lockLog: [...(x.lockLog ?? []), lockEvent("unlocked", reason)] }));
-    flash("Note unlocked.");
+  const unlock = async (n: ClinicalNote, reason: string) => {
+    if (await run(() => clinicalNotesApi.unlock(n.id, reason))) flash("Note unlocked.");
   };
 
-  const lockAllMine = () => {
+  const lockAllMine = async () => {
     if (myOpen.length === 0 || !window.confirm(`Lock ${myOpen.length} of your open note${myOpen.length === 1 ? "" : "s"}? Locked notes can only be corrected with an addendum.`)) return;
-    const ids = new Set(myOpen.map((n) => n.id));
-    commit({ ...rec, notes: rec.notes.map((n) => (ids.has(n.id) ? { ...n, locked: true, lockLog: [...(n.lockLog ?? []), lockEvent("locked")] } : n)) });
-    flash(`${ids.size} note${ids.size === 1 ? "" : "s"} locked.`);
+    const count = myOpen.length;
+    const ok = await run(async () => {
+      for (const n of myOpen) await clinicalNotesApi.lock(n.id);
+    });
+    if (ok) flash(`${count} note${count === 1 ? "" : "s"} locked.`);
   };
 
   const fileName = (suffix = "") => `notes-${patient.id}${suffix}-${todayISO()}.txt`;
@@ -424,7 +420,7 @@ export default function PatientNotes({ patient, rec, commit, me, myRole, canAdd,
               </label>
               <p className="text-xs text-slate-500">Signed as <span className="font-medium text-slate-700">{me}</span>{myRole && ` (${myRole})`}. Open notes can be edited by their author for 24 hours, then lock automatically.</p>
             </div>
-            <button type="submit" className="shrink-0 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700">Save note</button>
+            <button type="submit" disabled={busy} className="shrink-0 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-60">{busy ? "Saving..." : "Save note"}</button>
           </div>
         </form>
       ) : (

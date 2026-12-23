@@ -1,8 +1,6 @@
 // Glue between modules: what a lab order costs, and getting its results into the patient's chart.
-import { logAudit } from "./audit";
 import { addCharges, type ChargeResult } from "./charges";
 import { loadPatients } from "../types/patients";
-import { fmtDateTime, loadRecords, saveRecords, uid, type ClinicalNote } from "../types/records";
 import type { LabOrder } from "../types/laboratory";
 import type { Admission } from "../types/admissions";
 import type { MedOrder, Route } from "../types/nursing";
@@ -17,31 +15,6 @@ export function chargeLabOrder(o: LabOrder): ChargeResult | null {
     o.tests.map((t) => ({ description: t.name, qty: 1, unitPrice: t.price })),
     `lab order ${o.id}`
   );
-}
-
-/** Writes a "Lab result" note into the patient's chart when results are ready. Re-entered results are added as an addendum. */
-export function postLabResultToChart(o: LabOrder, by: { name: string; role: string }) {
-  const lines = o.tests.map((t) => `${t.name}: ${t.result?.trim() || "no result entered"}${t.unit ? ` ${t.unit}` : ""}${t.flag && t.flag !== "Normal" ? ` [${t.flag}]` : ""}`);
-  const text = `Lab order ${o.id} (requested by ${o.requestedBy}, ${o.date}):\n${lines.join("\n")}`;
-  const rec = loadRecords();
-  const first = rec.notes.find((n) => n.labOrderId === o.id && !n.addendumTo);
-  const now = Date.now();
-  const note: ClinicalNote = {
-    id: uid(),
-    patientId: o.patientId,
-    at: now,
-    recordedAt: now,
-    category: "Lab result",
-    text: first ? `Results updated ${fmtDateTime(now)}:\n${lines.join("\n")}` : text,
-    author: by.name,
-    authorRole: by.role,
-    labOrderId: o.id,
-    appointmentId: o.appointmentId,
-    ...(first ? { addendumTo: first.id } : {}),
-  };
-  // TODO: POST /patients/:id/notes via a services/ call (the backend should do this when results are verified)
-  saveRecords({ ...rec, notes: [...rec.notes, note] });
-  logAudit({ action: "Create", module: "Clinical notes", summary: `Lab results for order ${o.id} posted to ${o.patient}'s chart (${o.patientId})` });
 }
 
 // ---- Nurses' medication round, built from the doctors' prescriptions ----
