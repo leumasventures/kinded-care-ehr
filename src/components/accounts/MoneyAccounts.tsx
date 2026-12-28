@@ -2,8 +2,9 @@ import { useState, type FormEvent, type ReactNode } from "react";
 import { Pencil, Plus, Power } from "lucide-react";
 import Modal from "../billing/Modal";
 import { formatNaira, todayISO } from "../../types/billing";
-import { ACCOUNT_KINDS, round2, uid, type AccountKind, type MoneyAccount } from "../../types/accounts";
+import { ACCOUNT_KINDS, round2, type AccountKind, type MoneyAccount } from "../../types/accounts";
 import type { Ledger } from "./useLedger";
+import { ledgerApi } from "../../services/ledger";
 
 const inputClass =
   "w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500";
@@ -18,7 +19,7 @@ function Field({ label, children, className = "" }: { label: string; children: R
 }
 
 function AccountForm({ account, ledger, onClose }: { account: MoneyAccount | null; ledger: Ledger; onClose: () => void }) {
-  const { data, commit } = ledger;
+  const { data, save, busy } = ledger;
   const [name, setName] = useState(account?.name ?? "");
   const [kind, setKind] = useState<AccountKind>(account?.kind ?? "Bank");
   const [bankName, setBankName] = useState(account?.bankName ?? "");
@@ -27,25 +28,21 @@ function AccountForm({ account, ledger, onClose }: { account: MoneyAccount | nul
   const [openingDate, setOpeningDate] = useState(account?.openingDate ?? todayISO());
   const [error, setError] = useState("");
 
-  const submit = (e: FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     const value = round2(Number(opening));
     if (!name.trim()) return setError("Give the account a name.");
     if (data.accounts.some((a) => a.id !== account?.id && a.name.toLowerCase() === name.trim().toLowerCase())) return setError("An account with that name already exists.");
     if (!Number.isFinite(value) || value < 0) return setError("Opening balance must be zero or more.");
     if (accountNumber.trim() && !/^\d{10}$/.test(accountNumber.trim())) return setError("Nigerian account numbers have 10 digits. Leave blank if not applicable.");
-    const next: MoneyAccount = {
-      id: account?.id ?? `acc-${uid()}`,
+    const details = {
       name: name.trim(),
-      kind,
       bankName: kind === "Cash" ? "" : bankName.trim(),
       accountNumber: kind === "Cash" ? "" : accountNumber.trim(),
-      opening: value,
-      openingDate,
-      active: account?.active ?? true,
     };
-    // TODO: POST/PUT /accounts via a services/ call
-    commit({ ...data, accounts: account ? data.accounts.map((a) => (a.id === account.id ? next : a)) : [...data.accounts, next] });
+    const err = await save(() => (account ? ledgerApi.updateAccount(account.id, details) : ledgerApi.addAccount({ ...details, kind, opening: value, openingDate, active: true })));
+    if (err) return setError(err);
     onClose();
   };
 
@@ -55,26 +52,26 @@ function AccountForm({ account, ledger, onClose }: { account: MoneyAccount | nul
         <Field label="Account name"><input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} autoFocus placeholder="e.g. Zenith current account" /></Field>
         <div className="grid grid-cols-2 gap-4">
           <Field label="Type">
-            <select className={inputClass} value={kind} onChange={(e) => setKind(e.target.value as AccountKind)}>
+            <select disabled={!!account} className={inputClass} value={kind} onChange={(e) => setKind(e.target.value as AccountKind)}>
               {ACCOUNT_KINDS.map((k) => (
                 <option key={k}>{k}</option>
               ))}
             </select>
           </Field>
-          <Field label="Opening balance (₦)"><input type="number" min="0" step="0.01" className={inputClass} value={opening} onChange={(e) => setOpening(e.target.value)} /></Field>
+          <Field label="Opening balance (₦)"><input type="number" min="0" step="0.01" disabled={!!account} className={inputClass} value={opening} onChange={(e) => setOpening(e.target.value)} /></Field>
           {kind !== "Cash" && (
             <>
               <Field label="Bank / provider"><input className={inputClass} value={bankName} onChange={(e) => setBankName(e.target.value)} /></Field>
               <Field label="Account number"><input inputMode="numeric" className={inputClass} value={accountNumber} onChange={(e) => setAccountNumber(e.target.value)} /></Field>
             </>
           )}
-          <Field label="Balance as at" className="col-span-2"><input type="date" className={inputClass} value={openingDate} max={todayISO()} onChange={(e) => setOpeningDate(e.target.value)} /></Field>
+          <Field label="Balance as at" className="col-span-2"><input type="date" disabled={!!account} className={inputClass} value={openingDate} max={todayISO()} onChange={(e) => setOpeningDate(e.target.value)} /></Field>
         </div>
-        <p className="text-xs text-slate-500">Balances are the opening balance plus everything recorded from that date.</p>
+        <p className="text-xs text-slate-500">Balances are the opening balance plus everything recorded from that date. The type and opening figures can't be changed after registering.</p>
         {error && <p role="alert" className="text-sm text-rose-600">{error}</p>}
         <div className="flex justify-end gap-3">
           <button type="button" onClick={onClose} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50">Cancel</button>
-          <button type="submit" className="rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700">{account ? "Save" : "Register"}</button>
+          <button type="submit" disabled={busy} className="rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700">{account ? "Save" : "Register"}</button>
         </div>
       </form>
     </Modal>
@@ -82,15 +79,15 @@ function AccountForm({ account, ledger, onClose }: { account: MoneyAccount | nul
 }
 
 export default function MoneyAccounts({ ledger }: { ledger: Ledger }) {
-  const { data, commit, balances, can } = ledger;
+  const { data, save, balances, can } = ledger;
   const [editing, setEditing] = useState<MoneyAccount | "new" | null>(null);
 
   const total = round2(data.accounts.filter((a) => a.active).reduce((s, a) => s + (balances[a.id] ?? 0), 0));
 
-  const toggle = (a: MoneyAccount) => {
+  const toggle = async (a: MoneyAccount) => {
     if (a.active && !window.confirm(`Deactivate ${a.name}? It stays in the records but can't be used for new entries.`)) return;
-    // TODO: PATCH /accounts/:id via a services/ call
-    commit({ ...data, accounts: data.accounts.map((x) => (x.id === a.id ? { ...x, active: !x.active } : x)) });
+    const err = await save(() => ledgerApi.updateAccount(a.id, { active: !a.active }));
+    if (err) window.alert(`Not saved. ${err}`);
   };
 
   return (

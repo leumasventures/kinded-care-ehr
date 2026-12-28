@@ -8,13 +8,12 @@ import {
   payLine,
   round2,
   runTotals,
-  uid,
   type Employee,
   type PayLine,
   type PayrollRun,
-  type Txn,
 } from "../../types/accounts";
 import type { Ledger } from "./useLedger";
+import { ledgerApi } from "../../services/ledger";
 
 const inputClass =
   "w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500";
@@ -31,8 +30,19 @@ function Field({ label, children, className = "" }: { label: string; children: R
 
 const num = (v: string) => (v === "" ? 0 : Number(v));
 
+/** A draft-payroll amount. It is sent when the person leaves the box or presses Enter, not on every key. */
+function AmountCell({ value, label, onSave }: { value: number; label: string; onSave: (n: number) => Promise<boolean> }) {
+  const [text, setText] = useState(String(value));
+  const commit = async () => {
+    const n = Math.max(0, num(text));
+    if (n === value) return setText(String(value));
+    if (!(await onSave(n))) setText(String(value));
+  };
+  return <input type="number" min="0" className={cellInput} value={text} aria-label={label} onChange={(e) => setText(e.target.value)} onBlur={() => void commit()} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />;
+}
+
 function EmployeeForm({ employee, ledger, onClose }: { employee: Employee | null; ledger: Ledger; onClose: () => void }) {
-  const { data, commit } = ledger;
+  const { save, busy } = ledger;
   const [f, setF] = useState({
     name: employee?.name ?? "",
     title: employee?.title ?? "",
@@ -56,8 +66,9 @@ function EmployeeForm({ employee, ledger, onClose }: { employee: Employee | null
     pensionPct: num(f.pensionPct), paye: num(f.paye), otherDeduction: num(f.otherDeduction),
   });
 
-  const submit = (e: FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     const nums = [f.basic, f.housing, f.transport, f.otherAllowance, f.pensionPct, f.paye, f.otherDeduction].map(Number);
     if (!f.name.trim()) return setError("Enter the staff member's name.");
     if (nums.some((n) => !Number.isFinite(n) || n < 0)) return setError("Amounts must be numbers, zero or more.");
@@ -65,8 +76,7 @@ function EmployeeForm({ employee, ledger, onClose }: { employee: Employee | null
     if (num(f.pensionPct) > 100) return setError("Pension % must be between 0 and 100.");
     if (f.accountNumber.trim() && !/^\d{10}$/.test(f.accountNumber.trim())) return setError("Account numbers have 10 digits. Leave blank if not known.");
     if (preview.net < 0) return setError("Deductions are more than the gross pay.");
-    const next: Employee = {
-      id: employee?.id ?? `EMP-${String(data.employees.length + 1).padStart(3, "0")}-${uid().slice(0, 3)}`,
+    const next = {
       name: f.name.trim(),
       title: f.title.trim(),
       department: f.department.trim(),
@@ -81,8 +91,8 @@ function EmployeeForm({ employee, ledger, onClose }: { employee: Employee | null
       otherDeduction: num(f.otherDeduction),
       active: employee?.active ?? true,
     };
-    // TODO: POST/PUT /employees via a services/ call
-    commit({ ...data, employees: employee ? data.employees.map((x) => (x.id === employee.id ? next : x)) : [...data.employees, next] });
+    const err = await save(() => (employee ? ledgerApi.updateEmployee(employee.id, next) : ledgerApi.addEmployee(next)));
+    if (err) return setError(err);
     onClose();
   };
 
@@ -112,7 +122,7 @@ function EmployeeForm({ employee, ledger, onClose }: { employee: Employee | null
         {error && <p role="alert" className="text-sm text-rose-600">{error}</p>}
         <div className="flex justify-end gap-3">
           <button type="button" onClick={onClose} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50">Cancel</button>
-          <button type="submit" className="rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700">{employee ? "Save" : "Add staff"}</button>
+          <button type="submit" disabled={busy} className="rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700">{employee ? "Save" : "Add staff"}</button>
         </div>
       </form>
     </Modal>
@@ -131,7 +141,7 @@ function PaymentDialog({
   amount: number;
   note: string;
   ledger: Ledger;
-  onConfirm: (accountId: string, date: string) => void;
+  onConfirm: (accountId: string, date: string) => Promise<string | void>;
   onClose: () => void;
 }) {
   const accounts = ledger.data.accounts.filter((a) => a.active);
@@ -139,12 +149,14 @@ function PaymentDialog({
   const [date, setDate] = useState(todayISO());
   const [error, setError] = useState("");
 
-  const confirm = () => {
+  const confirm = async () => {
+    if (ledger.busy) return;
     if (!accountId) return setError("Choose the account the money comes from.");
     if (!date || date > todayISO()) return setError("Choose a date that is not in the future.");
     const bal = ledger.balances[accountId] ?? 0;
     if (bal < amount && !window.confirm(`${ledger.accountName(accountId)} has ${formatNaira(bal)}, less than ${formatNaira(amount)}. Record it anyway?`)) return;
-    onConfirm(accountId, date);
+    const err = await onConfirm(accountId, date);
+    if (err) setError(err);
   };
 
   return (
@@ -163,7 +175,7 @@ function PaymentDialog({
         {error && <p role="alert" className="text-rose-600">{error}</p>}
         <div className="flex justify-end gap-3">
           <button onClick={onClose} className="rounded-lg border border-slate-200 px-4 py-2 font-medium text-slate-600 hover:bg-slate-50">Cancel</button>
-          <button onClick={confirm} className="rounded-lg bg-blue-600 px-5 py-2 font-medium text-white hover:bg-blue-700">Confirm payment</button>
+          <button onClick={confirm} disabled={ledger.busy} className="rounded-lg bg-blue-600 px-5 py-2 font-medium text-white hover:bg-blue-700">Confirm payment</button>
         </div>
       </div>
     </Modal>
@@ -203,7 +215,7 @@ function Payslip({ line, run, onClose }: { line: PayLine; run: PayrollRun; onClo
 }
 
 export default function Payroll({ ledger }: { ledger: Ledger }) {
-  const { data, commit, can, me, accountName } = ledger;
+  const { data, save, busy, can, accountName } = ledger;
   const [employee, setEmployee] = useState<Employee | "new" | null>(null);
   const [month, setMonth] = useState(monthOf(todayISO()));
   const [paying, setPaying] = useState(false);
@@ -215,65 +227,41 @@ export default function Payroll({ ledger }: { ledger: Ledger }) {
   const active = data.employees.filter((e) => e.active);
   const monthsToPick = Array.from(new Set([monthOf(todayISO()), ...data.runs.map((r) => r.month)])).sort().reverse();
 
-  const updateRun = (next: PayrollRun) => commit({ ...data, runs: data.runs.map((r) => (r.id === next.id ? next : r)) });
-
-  const startRun = () => {
-    if (active.length === 0) return;
-    // TODO: POST /payroll via a services/ call
-    commit({ ...data, runs: [...data.runs, { id: uid(), month, status: "Draft", lines: active.map((e) => payLine(e)) }] });
+  const attempt = async (action: () => Promise<unknown>) => {
+    const err = await save(action);
+    if (err) window.alert(`Not saved. ${err}`);
+    return !err;
   };
 
-  const editLine = (employeeId: string, field: "bonus" | "paye" | "other", value: number) => {
-    if (!run || run.status !== "Draft") return;
-    updateRun({
-      ...run,
-      lines: run.lines.map((l) => {
-        if (l.employeeId !== employeeId) return l;
-        const next = { ...l, [field]: Math.max(0, value) };
-        const gross = round2(l.basic + l.allowances + next.bonus);
-        return { ...next, gross, net: round2(gross - next.pension - next.paye - next.other) };
-      }),
-    });
+  const startRun = () => {
+    if (active.length > 0 && !busy) void attempt(() => ledgerApi.prepareRun(month));
+  };
+
+  const editLine = async (employeeId: string, field: "bonus" | "paye" | "other", value: number) => {
+    if (!run || run.status !== "Draft") return false;
+    return attempt(() => ledgerApi.updateRunLine(run.id, employeeId, { [field]: value }));
   };
 
   const removeRun = () => {
     if (!run || run.status !== "Draft" || !window.confirm(`Discard the draft payroll for ${monthLabel(run.month)}?`)) return;
-    commit({ ...data, runs: data.runs.filter((r) => r.id !== run.id) });
+    void attempt(() => ledgerApi.discardRun(run.id));
   };
 
-  const pay = (accountId: string, date: string) => {
-    if (!run || !totals) return;
-    const txn: Txn = {
-      id: uid(), date, type: "Expense", category: "Salaries & wages",
-      description: `Payroll for ${monthLabel(run.month)} (${run.lines.length} staff)`, party: "Staff", reference: "",
-      amount: totals.net, accountId, source: "payroll", recordedBy: me, recordedAt: Date.now(),
-    };
-    // TODO: POST /payroll/:id/pay via a services/ call
-    commit({
-      ...data,
-      txns: [...data.txns, txn],
-      runs: data.runs.map((r) => (r.id === run.id ? { ...r, status: "Paid", paidOn: date, paidFromAccountId: accountId, paidBy: me, txnId: txn.id } : r)),
-    });
-    setPaying(false);
+  const pay = async (accountId: string, date: string) => {
+    if (!run) return;
+    const err = await save(() => ledgerApi.payRun(run.id, { accountId, date }));
+    if (!err) setPaying(false);
+    return err;
   };
 
-  const remit = (accountId: string, date: string) => {
-    if (!run || !totals) return;
-    const txn: Txn = {
-      id: uid(), date, type: "Expense", category: "Taxes, pension & levies",
-      description: `PAYE and pension remittance for ${monthLabel(run.month)}`, party: "Tax authority and pension administrators", reference: "",
-      amount: round2(totals.paye + totals.pension), accountId, source: "manual", recordedBy: me, recordedAt: Date.now(),
-    };
-    commit({
-      ...data,
-      txns: [...data.txns, txn],
-      runs: data.runs.map((r) => (r.id === run.id ? { ...r, remittedOn: date, remittanceTxnId: txn.id } : r)),
-    });
-    setRemitting(false);
+  const remit = async (accountId: string, date: string) => {
+    if (!run) return;
+    const err = await save(() => ledgerApi.remitRun(run.id, { accountId, date }));
+    if (!err) setRemitting(false);
+    return err;
   };
 
-  const toggleEmployee = (e: Employee) =>
-    commit({ ...data, employees: data.employees.map((x) => (x.id === e.id ? { ...x, active: !x.active } : x)) });
+  const toggleEmployee = (e: Employee) => void attempt(() => ledgerApi.updateEmployee(e.id, { active: !e.active }));
 
   const blocked = run?.lines.some((l) => l.net < 0);
 
@@ -292,7 +280,7 @@ export default function Payroll({ ledger }: { ledger: Ledger }) {
             {run && <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${run.status === "Paid" ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}>{run.status}</span>}
           </div>
           {!run && can.create && (
-            <button onClick={startRun} disabled={active.length === 0} className="flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40">
+            <button onClick={startRun} disabled={active.length === 0 || busy} className="flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40">
               <Plus size={16} /> Start payroll for {monthLabel(month)}
             </button>
           )}
@@ -340,11 +328,11 @@ export default function Payroll({ ledger }: { ledger: Ledger }) {
                         <td className="px-4 py-2"><p className="font-medium text-slate-800">{l.name}</p><p className="text-xs text-slate-500">{l.title}</p></td>
                         <td className="px-4 py-2 text-right text-slate-600">{formatNaira(l.basic)}</td>
                         <td className="px-4 py-2 text-right text-slate-600">{formatNaira(l.allowances)}</td>
-                        <td className="px-4 py-2 text-right">{editable ? <input type="number" min="0" className={cellInput} value={l.bonus} onChange={(e) => editLine(l.employeeId, "bonus", num(e.target.value))} aria-label={`Bonus for ${l.name}`} /> : formatNaira(l.bonus)}</td>
+                        <td className="px-4 py-2 text-right">{editable ? <AmountCell key={`bonus-${run.id}-${l.bonus}`} value={l.bonus} label={`Bonus for ${l.name}`} onSave={(n) => editLine(l.employeeId, "bonus", n)} /> : formatNaira(l.bonus)}</td>
                         <td className="px-4 py-2 text-right text-slate-700">{formatNaira(l.gross)}</td>
                         <td className="px-4 py-2 text-right text-slate-600">{formatNaira(l.pension)}</td>
-                        <td className="px-4 py-2 text-right">{editable ? <input type="number" min="0" className={cellInput} value={l.paye} onChange={(e) => editLine(l.employeeId, "paye", num(e.target.value))} aria-label={`PAYE for ${l.name}`} /> : formatNaira(l.paye)}</td>
-                        <td className="px-4 py-2 text-right">{editable ? <input type="number" min="0" className={cellInput} value={l.other} onChange={(e) => editLine(l.employeeId, "other", num(e.target.value))} aria-label={`Other deductions for ${l.name}`} /> : formatNaira(l.other)}</td>
+                        <td className="px-4 py-2 text-right">{editable ? <AmountCell key={`paye-${run.id}-${l.paye}`} value={l.paye} label={`PAYE for ${l.name}`} onSave={(n) => editLine(l.employeeId, "paye", n)} /> : formatNaira(l.paye)}</td>
+                        <td className="px-4 py-2 text-right">{editable ? <AmountCell key={`other-${run.id}-${l.other}`} value={l.other} label={`Other deductions for ${l.name}`} onSave={(n) => editLine(l.employeeId, "other", n)} /> : formatNaira(l.other)}</td>
                         <td className={`px-4 py-2 text-right font-semibold ${l.net < 0 ? "text-rose-600" : "text-slate-800"}`}>{formatNaira(l.net)}</td>
                         <td className="px-4 py-2 text-right"><button onClick={() => setSlip(l)} title="Payslip" aria-label={`Payslip for ${l.name}`} className="rounded-md p-1.5 text-slate-500 hover:bg-blue-50 hover:text-blue-600"><FileText size={15} /></button></td>
                       </tr>
@@ -360,7 +348,7 @@ export default function Payroll({ ledger }: { ledger: Ledger }) {
                   <p className="text-xs text-slate-500">{blocked ? "A deduction is more than someone's gross pay. Fix it before paying." : "Adjust bonus, PAYE and other deductions for this month, then pay. Paying posts one expense for the net total."}</p>
                   <div className="flex gap-2">
                     {can.create && <button onClick={removeRun} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50">Discard draft</button>}
-                    <button onClick={() => setPaying(true)} disabled={blocked} className="rounded-lg bg-emerald-600 px-5 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-40">Pay salaries</button>
+                    <button onClick={() => setPaying(true)} disabled={blocked || busy} className="rounded-lg bg-emerald-600 px-5 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-40">Pay salaries</button>
                   </div>
                 </div>
               )

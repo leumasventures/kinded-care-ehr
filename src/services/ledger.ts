@@ -1,56 +1,36 @@
 import { api } from "./api";
+import type { Employee, MoneyAccount, PayrollRun, Txn } from "../types/accounts";
 
-export interface AccountBook {
-  id: string;
-  name: string;
-  kind?: string;
-  opening?: number;
-  active?: boolean;
-}
-
-export interface LedgerTxn {
-  id: string;
-  bookId: string;
-  bookName?: string;
+export type NewAccount = Omit<MoneyAccount, "id">;
+export type NewEmployee = Omit<Employee, "id">;
+export type NewTxn = {
   date: string;
-  type: string;
+  type: Txn["type"];
   category?: string;
+  description: string;
+  party: string;
+  reference: string;
   amount: number;
-  memo?: string;
-  reference?: string;
-  voided?: boolean;
-}
+  accountId: string;
+  toAccountId?: string;
+};
+type Payment = { accountId: string; date: string };
 
-export interface BookInput {
-  name: string;
-  kind?: string;
-  opening?: number;
-}
-
-export interface TxnInput {
-  bookId: string;
-  date: string;
-  type: "Income" | "Expense" | "Transfer" | "Payroll";
-  category?: string;
-  amount: number;
-  memo?: string;
-  reference?: string;
-}
-
+/** Money accounts, the ledger and payroll live in the hospital database. The server checks each step and writes the audit log. */
 export const ledgerApi = {
-  books: async () => (await api.get<{ books: AccountBook[] }>("/accounts/books")).books ?? [],
-  addBook: (data: BookInput) => api.post<{ book: AccountBook }>("/accounts/books", data),
-  transactions: async (f: { from?: string; to?: string; type?: string; bookId?: string; limit?: number } = {}) => {
-    const p = new URLSearchParams();
-    if (f.from) p.set("from", f.from);
-    if (f.to) p.set("to", f.to);
-    if (f.type) p.set("type", f.type);
-    if (f.bookId) p.set("bookId", f.bookId);
-    if (f.limit) p.set("limit", String(f.limit));
-    const q = p.toString() ? `?${p}` : "";
-    return (await api.get<{ transactions: LedgerTxn[] }>(`/accounts/transactions${q}`)).transactions ?? [];
-  },
-  addTxn: (data: TxnInput) => api.post<{ transaction: LedgerTxn }>("/accounts/transactions", data),
-  voidTxn: (id: string) => api.post<{ transaction: LedgerTxn }>(`/accounts/transactions/${id}/void`, {}),
-  balances: async () => (await api.get<{ balances: unknown }>("/accounts/balances")).balances,
+  accounts: async () => (await api.get<{ accounts: (MoneyAccount & { balance: number })[] }>("/accounts/money-accounts")).accounts,
+  addAccount: (data: NewAccount) => api.post("/accounts/money-accounts", data),
+  updateAccount: (id: string, data: Partial<Pick<MoneyAccount, "name" | "bankName" | "accountNumber" | "active">>) => api.put(`/accounts/money-accounts/${id}`, data),
+  transactions: async () => (await api.get<{ txns: Txn[] }>("/accounts/transactions?limit=2000")).txns,
+  addTxn: (data: NewTxn) => api.post("/accounts/transactions", data),
+  voidTxn: (id: string, reason: string) => api.post(`/accounts/transactions/${id}/void`, { reason }),
+  employees: async () => (await api.get<{ employees: Employee[] }>("/accounts/employees")).employees,
+  addEmployee: (data: NewEmployee) => api.post("/accounts/employees", data),
+  updateEmployee: (id: string, data: Partial<NewEmployee>) => api.put(`/accounts/employees/${id}`, data),
+  runs: async () => (await api.get<{ runs: PayrollRun[] }>("/accounts/payroll")).runs,
+  prepareRun: (month: string) => api.post("/accounts/payroll", { month }),
+  updateRunLine: (runId: string, employeeId: string, data: { bonus?: number; paye?: number; other?: number }) => api.put(`/accounts/payroll/${runId}/lines/${employeeId}`, data),
+  discardRun: (runId: string) => api.del(`/accounts/payroll/${runId}`),
+  payRun: (runId: string, data: Payment) => api.post(`/accounts/payroll/${runId}/pay`, data),
+  remitRun: (runId: string, data: Payment) => api.post(`/accounts/payroll/${runId}/remit`, data),
 };

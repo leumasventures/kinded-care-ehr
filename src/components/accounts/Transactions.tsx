@@ -9,11 +9,11 @@ import {
   monthLabel,
   monthOf,
   round2,
-  uid,
   type Txn,
   type TxnType,
 } from "../../types/accounts";
 import type { Ledger } from "./useLedger";
+import { ledgerApi } from "../../services/ledger";
 
 const inputClass =
   "w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500";
@@ -31,7 +31,7 @@ function Field({ label, children, className = "" }: { label: string; children: R
 const csvCell = (v: string) => `"${(/^[=+\-@]/.test(v) ? `'${v}` : v).replace(/"/g, '""')}"`;
 
 function TxnForm({ type, ledger, onClose }: { type: TxnType; ledger: Ledger; onClose: () => void }) {
-  const { data, commit, balances, me } = ledger;
+  const { data, save, busy, balances, me } = ledger;
   const accounts = data.accounts.filter((a) => a.active);
   const categories = type === "Income" ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
 
@@ -45,8 +45,9 @@ function TxnForm({ type, ledger, onClose }: { type: TxnType; ledger: Ledger; onC
   const [reference, setReference] = useState("");
   const [error, setError] = useState("");
 
-  const submit = (e: FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     const value = round2(Number(amount));
     if (!Number.isFinite(value) || value <= 0) return setError("Enter an amount greater than zero.");
     if (!date || date > todayISO()) return setError("Choose a date that is not in the future.");
@@ -57,23 +58,20 @@ function TxnForm({ type, ledger, onClose }: { type: TxnType; ledger: Ledger; onC
       if (!window.confirm(`This takes ${ledger.accountName(accountId)} below zero (balance ${formatNaira(balances[accountId] ?? 0)}). Record it anyway?`)) return;
     }
 
-    const txn: Txn = {
-      id: uid(),
-      date,
-      type,
-      category: type === "Transfer" ? "Transfer between accounts" : category,
-      description: description.trim() || `Transfer to ${ledger.accountName(toAccountId)}`,
-      party: party.trim(),
-      reference: reference.trim(),
-      amount: value,
-      accountId,
-      toAccountId: type === "Transfer" ? toAccountId : undefined,
-      source: "manual",
-      recordedBy: me,
-      recordedAt: Date.now(),
-    };
-    // TODO: POST /transactions via a services/ call
-    commit({ ...data, txns: [...data.txns, txn] });
+    const err = await save(() =>
+      ledgerApi.addTxn({
+        date,
+        type,
+        category: type === "Transfer" ? undefined : category,
+        description: description.trim() || `Transfer to ${ledger.accountName(toAccountId)}`,
+        party: party.trim(),
+        reference: reference.trim(),
+        amount: value,
+        accountId,
+        toAccountId: type === "Transfer" ? toAccountId : undefined,
+      })
+    );
+    if (err) return setError(err);
     onClose();
   };
 
@@ -122,7 +120,7 @@ function TxnForm({ type, ledger, onClose }: { type: TxnType; ledger: Ledger; onC
           <p className="text-xs text-slate-500">Recorded by <span className="font-medium text-slate-700">{me}</span>. Entries can't be deleted, only voided with a reason.</p>
           <div className="flex gap-3">
             <button type="button" onClick={onClose} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50">Cancel</button>
-            <button type="submit" className="rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700">Save</button>
+            <button type="submit" disabled={busy} className="rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700">Save</button>
           </div>
         </div>
       </form>
@@ -132,13 +130,11 @@ function TxnForm({ type, ledger, onClose }: { type: TxnType; ledger: Ledger; onC
 
 function VoidDialog({ txn, ledger, onClose }: { txn: Txn; ledger: Ledger; onClose: () => void }) {
   const [reason, setReason] = useState("");
-  const confirm = () => {
-    if (!reason.trim()) return;
-    // TODO: POST /transactions/:id/void via a services/ call
-    ledger.commit({
-      ...ledger.data,
-      txns: ledger.data.txns.map((t) => (t.id === txn.id ? { ...t, voided: { at: Date.now(), by: ledger.me, reason: reason.trim() } } : t)),
-    });
+  const [error, setError] = useState("");
+  const confirm = async () => {
+    if (reason.trim().length < 5) return setError("Give a reason (at least 5 characters).");
+    const err = await ledger.save(() => ledgerApi.voidTxn(txn.id, reason.trim()));
+    if (err) return setError(err);
     onClose();
   };
   return (
@@ -148,9 +144,10 @@ function VoidDialog({ txn, ledger, onClose }: { txn: Txn; ledger: Ledger; onClos
           {formatDate(txn.date)} · {txn.description} · <span className="font-medium">{formatNaira(txn.amount)}</span>. The entry stays in the ledger marked void and stops counting toward balances.
         </p>
         <Field label="Reason (required)"><input className={inputClass} value={reason} onChange={(e) => setReason(e.target.value)} autoFocus /></Field>
+        {error && <p role="alert" className="text-rose-600">{error}</p>}
         <div className="flex justify-end gap-3">
           <button onClick={onClose} className="rounded-lg border border-slate-200 px-4 py-2 font-medium text-slate-600 hover:bg-slate-50">Cancel</button>
-          <button onClick={confirm} disabled={!reason.trim()} className="rounded-lg bg-rose-600 px-5 py-2 font-medium text-white hover:bg-rose-700 disabled:opacity-50">Void entry</button>
+          <button onClick={confirm} disabled={!reason.trim() || ledger.busy} className="rounded-lg bg-rose-600 px-5 py-2 font-medium text-white hover:bg-rose-700 disabled:opacity-50">Void entry</button>
         </div>
       </div>
     </Modal>

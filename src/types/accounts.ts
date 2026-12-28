@@ -171,21 +171,3 @@ export const runTotals = (run: PayrollRun) => ({
   pension: round2(run.lines.reduce((s, l) => s + l.pension, 0)),
   other: round2(run.lines.reduce((s, l) => s + l.other, 0)),
 });
-
-export function billingTxns(): Txn[] {
-  return [];
-}
-
-export function loadAccounts(): AccountsData {
-  return emptyAccounts();
-}
-
-export function saveAccounts(_d: AccountsData): void {
-  /* use accountsApi */
-}
-
-export function loadLedger(): null {
-  return null;
-}
-
-export function saveLedger(_d: unknown): void {}

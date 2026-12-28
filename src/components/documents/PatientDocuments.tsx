@@ -1,24 +1,38 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { FileText, Printer } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
-import { logAudit } from "../../services/audit";
-import { DOC_TYPES, loadDocuments, type DocType, type IssuedDoc } from "../../types/documents";
-import { canPrescribe, fmtDateTime } from "../../types/records";
+import { ApiError } from "../../services/api";
+import { documentsApi } from "../../services/documents";
+import { DOC_TYPES, type DocType, type IssuedDoc } from "../../types/documents";
+import { fmtDateTime } from "../../types/records";
 import type { Patient } from "../../types/patients";
 import DocumentForm from "./DocumentForm";
 import DocumentPrint from "./DocumentPrint";
 
 /** The patient chart's Documents tab: issue a document, and reprint the ones already issued. */
 export default function PatientDocuments({ patient }: { patient: Patient }) {
-  const { user } = useAuth();
-  const canIssue = canPrescribe(user); // doctors and administrators
+  const { can } = useAuth();
+  const canIssue = can("Doctors", "create"); // the same permission the server asks for
   const [making, setMaking] = useState<DocType | null>(null);
   const [printing, setPrinting] = useState<IssuedDoc | null>(null);
-  const [tick, setTick] = useState(0);
-  const issued = useMemo(() => loadDocuments().filter((d) => d.patientId === patient.id).sort((a, b) => b.issuedAt - a.issuedAt), [patient.id, tick]);
+  const [issued, setIssued] = useState<IssuedDoc[] | null>(null);
+  const [loadError, setLoadError] = useState("");
+
+  const reload = useCallback(async () => {
+    setLoadError("");
+    try {
+      setIssued(await documentsApi.list(patient.id));
+    } catch (e) {
+      setLoadError(e instanceof ApiError ? e.message : "Couldn't reach the server.");
+    }
+  }, [patient.id]);
+  useEffect(() => {
+    setIssued(null);
+    void reload();
+  }, [reload]);
 
   const reprint = (d: IssuedDoc) => {
-    logAudit({ action: "View", module: "Documents", summary: `Opened ${d.type.toLowerCase()} ${d.number} for ${patient.name} (${patient.id})` });
+    void documentsApi.viewed(d.id).catch(() => {}); // the audit entry; printing doesn't wait for it
     setPrinting(d);
   };
 
@@ -37,9 +51,9 @@ export default function PatientDocuments({ patient }: { patient: Patient }) {
       )}
 
       <section className="rounded-lg border border-slate-200">
-        <h3 className="border-b border-slate-200 px-4 py-3 text-sm font-semibold text-slate-700">Issued documents ({issued.length})</h3>
+        <h3 className="border-b border-slate-200 px-4 py-3 text-sm font-semibold text-slate-700">Issued documents{issued ? ` (${issued.length})` : ""}</h3>
         <ul className="divide-y divide-slate-100">
-          {issued.map((d) => (
+          {issued?.map((d) => (
             <li key={d.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm">
               <div>
                 <p className="font-medium text-slate-800">{d.type} <span className="font-normal text-slate-400">· {d.number}</span></p>
@@ -48,7 +62,15 @@ export default function PatientDocuments({ patient }: { patient: Patient }) {
               <button onClick={() => reprint(d)} className="flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-50"><Printer size={13} /> View / print</button>
             </li>
           ))}
-          {issued.length === 0 && <li className="px-4 py-6 text-center text-sm text-slate-400">Nothing issued yet.</li>}
+          {loadError ? (
+            <li role="alert" className="px-4 py-6 text-center text-sm text-rose-600">
+              Couldn't load documents. {loadError} <button onClick={() => void reload()} className="font-medium underline">Try again</button>
+            </li>
+          ) : issued === null ? (
+            <li className="px-4 py-6 text-center text-sm text-slate-400">Loading…</li>
+          ) : (
+            issued.length === 0 && <li className="px-4 py-6 text-center text-sm text-slate-400">Nothing issued yet.</li>
+          )}
         </ul>
       </section>
 
@@ -59,7 +81,7 @@ export default function PatientDocuments({ patient }: { patient: Patient }) {
           onClose={() => setMaking(null)}
           onIssued={(doc) => {
             setMaking(null);
-            setTick((n) => n + 1);
+            setIssued((list) => [doc, ...(list ?? [])]);
             setPrinting(doc);
           }}
         />

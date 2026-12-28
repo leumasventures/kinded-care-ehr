@@ -5,7 +5,8 @@ import { logAudit } from "../../services/audit";
 import { HOSPITAL, formatDate } from "../../types/billing";
 import { daysBetween, type IssuedDoc } from "../../types/documents";
 import { fmtDateTime } from "../../types/records";
-import { ageLabel, loadPatients } from "../../types/patients";
+import { ageLabel } from "../../types/patients";
+import { usePatient } from "../../services/patients";
 
 const printCss = `
 @media print {
@@ -58,7 +59,8 @@ function MedTable({ meds }: { meds: NonNullable<IssuedDoc["data"]["meds"]> }) {
 
 export default function DocumentPrint({ doc, onClose }: { doc: IssuedDoc; onClose: () => void }) {
   const { user } = useAuth();
-  const patient = loadPatients().find((p) => p.id === doc.patientId);
+  // Age, sex and address come from the current registration. Printing waits for them.
+  const { patient, loading } = usePatient(doc.patientId);
   const d = doc.data;
   const days = d.from && d.to ? daysBetween(d.from, d.to) : 0;
   const allergies = d.allergies?.trim();
@@ -72,7 +74,7 @@ export default function DocumentPrint({ doc, onClose }: { doc: IssuedDoc; onClos
     <div className="doc-portal fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 p-4 sm:p-8">
       <style>{printCss}</style>
       <div className="no-print mx-auto mb-4 flex max-w-3xl justify-end gap-2">
-        <button onClick={print} className="flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"><Printer size={16} /> Print / Save as PDF</button>
+        <button onClick={print} disabled={loading} className="disabled:opacity-50 flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"><Printer size={16} /> {loading ? "Loading patient…" : "Print / Save as PDF"}</button>
         <button onClick={onClose} className="flex items-center gap-2 rounded-lg bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100"><X size={16} /> Close</button>
       </div>
 

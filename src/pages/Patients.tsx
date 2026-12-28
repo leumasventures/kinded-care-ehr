@@ -303,11 +303,6 @@ function PatientDetail({ id, onClose }: { id: string; onClose: () => void }) {
           ))}
         </div>
 
-        {(tab === "notes" || tab === "medications" || tab === "documents") && (
-          <p role="note" className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-800">
-            Notes, medications and documents are still saved in this browser only. They move to the database when those pages are connected.
-          </p>
-        )}
         {(tab === "notes" || tab === "medications") && <PatientChart patient={patient} tab={tab} />}
         {tab === "documents" && <PatientDocuments patient={patient} />}
 

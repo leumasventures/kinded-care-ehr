@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { balanceOf, formatDate, formatNaira, todayISO, type Invoice } from "../types/billing";
+import { formatDate, formatNaira, todayISO } from "../types/billing";
 import { isLive, lastMonths, monthLabel, monthOf, round2, type Txn } from "../types/accounts";
 import { useLedger, type Ledger } from "../components/accounts/useLedger";
 import Transactions from "../components/accounts/Transactions";
@@ -43,7 +43,7 @@ function Overview({ ledger }: { ledger: Ledger }) {
     thisMonth.filter((t) => t.type === "Expense" && isLive(t)).forEach((t) => byCategory.set(t.category, (byCategory.get(t.category) ?? 0) + t.amount));
     const categories = [...byCategory.entries()].sort((a, b) => b[1] - a[1]);
 
-    return { income, expense, months, categories, receivable: 0 };
+    return { income, expense, months, categories };
   }, [txns, month]);
 
   const total = round2(data.accounts.filter((a) => a.active).reduce((s, a) => s + (balances[a.id] ?? 0), 0));
@@ -54,7 +54,7 @@ function Overview({ ledger }: { ledger: Ledger }) {
 
   const cards = [
     { label: "Cash and bank balance", value: formatNaira(total), sub: `${data.accounts.filter((a) => a.active).length} active accounts`, tone: "" },
-    { label: `Income, ${monthLabel(month)}`, value: formatNaira(d.income), sub: "Patient payments and other income", tone: "text-emerald-600" },
+    { label: `Income, ${monthLabel(month)}`, value: formatNaira(d.income), sub: "Recorded in this ledger", tone: "text-emerald-600" },
     { label: `Expenses, ${monthLabel(month)}`, value: formatNaira(d.expense), sub: "Including salaries paid", tone: "text-rose-600" },
     { label: "Net this month", value: formatNaira(net), sub: net >= 0 ? "Surplus" : "Deficit", tone: net >= 0 ? "text-emerald-600" : "text-rose-600" },
   ];
@@ -76,7 +76,7 @@ function Overview({ ledger }: { ledger: Ledger }) {
           <div className="p-5">
             <div className="flex h-40 items-end gap-4">
               {d.months.map((x) => (
-                <div key={x.m} className="flex flex-1 items-end justify-center gap-1" title={`${monthLabel(x.m)}: income ${formatNaira(x.income)}, expenses ${formatNaira(x.expense)}`}>
+                <div key={x.m} className="flex h-full flex-1 items-end justify-center gap-1" title={`${monthLabel(x.m)}: income ${formatNaira(x.income)}, expenses ${formatNaira(x.expense)}`}>
                   <div className="w-1/2 max-w-6 rounded-t bg-emerald-500" style={{ height: `${Math.max(x.income ? 3 : 0, (x.income / maxMonth) * 100)}%` }} />
                   <div className="w-1/2 max-w-6 rounded-t bg-rose-500" style={{ height: `${Math.max(x.expense ? 3 : 0, (x.expense / maxMonth) * 100)}%` }} />
                 </div>
@@ -102,10 +102,6 @@ function Overview({ ledger }: { ledger: Ledger }) {
                 <span className={`font-medium ${(balances[a.id] ?? 0) < 0 ? "text-rose-600" : "text-slate-800"}`}>{formatNaira(balances[a.id] ?? 0)}</span>
               </li>
             ))}
-            <li className="flex items-center justify-between gap-3 bg-slate-50 px-5 py-3 text-sm">
-              <span className="text-slate-500">Owed by patients (unpaid invoices)</span>
-              <span className="font-medium text-slate-800">{formatNaira(d.receivable)}</span>
-            </li>
           </ul>
         </Card>
       </div>
@@ -167,13 +163,16 @@ export default function Accounts() {
         ))}
       </div>
 
+      {ledger.loading && <p className="text-sm text-slate-500">Loading accounts…</p>}
+      {ledger.error && <p role="alert" className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{ledger.error} What you see may be incomplete.</p>}
+
       {tab === "overview" && <Overview ledger={ledger} />}
       {tab === "transactions" && <Transactions ledger={ledger} />}
       {tab === "accounts" && <MoneyAccounts ledger={ledger} />}
       {tab === "payroll" && <Payroll ledger={ledger} />}
 
       <p className="text-xs text-slate-400">
-        Patient payments are read from Billing. Entries are saved in this browser until the backend is connected. Figures are for management use and are not a substitute for audited accounts.
+        Patient payments recorded in Billing are not added here automatically. Figures are for management use and are not a substitute for audited accounts.
       </p>
     </div>
   );

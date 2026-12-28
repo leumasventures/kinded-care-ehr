@@ -10,9 +10,8 @@ import PatientPicker from "../components/patients/PatientPicker";
 import DocumentForm from "../components/documents/DocumentForm";
 import DocumentPrint from "../components/documents/DocumentPrint";
 import type { IssuedDoc } from "../types/documents";
-import { canPrescribe } from "../types/records";
 import type { Patient } from "../types/patients";
-import { readPatientCache } from "../services/patients";
+import { usePatient } from "../services/patients";
 import { usePriceList } from "../services/priceList";
 
 import { formatDate, formatNaira, todayISO } from "../types/billing";
@@ -316,9 +315,10 @@ function fromApi(a: {
 }
 
 export default function Admissions() {
-  const { can, user } = useAuth();
+  const { can } = useAuth();
   const [summaryFor, setSummaryFor] = useState<Admission | null>(null);
   const [issuedDoc, setIssuedDoc] = useState<IssuedDoc | null>(null);
+  const summaryPatient = usePatient(summaryFor?.patientId);
   const [toast, setToast] = useState("");
   const [admissions, setAdmissions] = useState<Admission[]>([]);
   const [loading, setLoading] = useState(true);
@@ -600,7 +600,7 @@ export default function Admissions() {
                     {tab === "discharged" ? (
                       <td className="px-5 py-3 text-slate-600">
                         {a.outcome ?? "—"}
-                        {canPrescribe(user) && (
+                        {can("Doctors", "create") && (
                           <button onClick={() => setSummaryFor(a)} className="ml-3 inline-flex items-center gap-1 rounded-md bg-blue-50 px-2 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100">
                             <FileText size={12} /> Summary
                           </button>
@@ -652,9 +652,14 @@ export default function Admissions() {
         <AdmitForm admissions={admissions} presetWard={modal.ward} presetBed={modal.bed} onSave={admit} onClose={() => setModal(null)} />
       )}
       {transferring && <TransferForm admission={transferring} admissions={admissions} onSave={transfer} onClose={() => setModal(null)} />}
-      {summaryFor && readPatientCache().find((p) => p.id === summaryFor.patientId) && (
+      {summaryFor && summaryPatient.error && (
+        <p role="alert" className="fixed bottom-4 right-4 z-50 rounded-lg bg-rose-600 px-4 py-3 text-sm text-white shadow-lg">
+          Couldn't open the summary. {summaryPatient.error} <button onClick={() => setSummaryFor(null)} className="font-medium underline">Close</button>
+        </p>
+      )}
+      {summaryFor && summaryPatient.patient?.id === summaryFor.patientId && (
         <DocumentForm
-          patient={readPatientCache().find((p) => p.id === summaryFor.patientId)!}
+          patient={summaryPatient.patient}
           type="Discharge summary"
           admissionId={summaryFor.id}
           onClose={() => setSummaryFor(null)}

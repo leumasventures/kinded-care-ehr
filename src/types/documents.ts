@@ -3,8 +3,6 @@ import { addDaysISO } from "./billing";
 export const DOC_TYPES = ["Sick note", "Referral letter", "Prescription", "Discharge summary"] as const;
 export type DocType = (typeof DOC_TYPES)[number];
 
-const PREFIX: Record<DocType, string> = { "Sick note": "SN", "Referral letter": "RF", Prescription: "RX", "Discharge summary": "DS" };
-
 export interface MedLine {
   drug: string;
   dose: string;
@@ -54,17 +52,6 @@ export interface IssuedDoc {
   issuedBy: string;
   issuedRole: string;
   data: DocData;
-}
-
-// TODO: replace with services/ calls (GET/POST /patients/:id/documents). The backend should assign the number.
-export const loadDocuments = (): IssuedDoc[] => [];
-export const saveDocuments = (_list: IssuedDoc[]) => {};
-
-export function nextDocNumber(list: IssuedDoc[], type: DocType) {
-  const max = list
-    .filter((d) => d.type === type)
-    .reduce((m, d) => Math.max(m, parseInt(d.number.replace(/\D/g, ""), 10) || 0), 1000);
-  return `${PREFIX[type]}-${max + 1}`;
 }
 
 /** Number of calendar days from `from` to `to`, counting both. */
