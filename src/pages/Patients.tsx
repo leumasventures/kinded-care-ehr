@@ -1,3 +1,4 @@
+import MergeDialog from "../components/patients/MergeDialog";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { AlertTriangle, Eye, Pencil, Plus, Search, Trash2 } from "lucide-react";
@@ -242,7 +243,9 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 const rowClass = "flex justify-between gap-3 px-4 py-2";
 const emptyRow = (text: string) => <li className="px-4 py-3 text-slate-400">{text}</li>;
 
-function PatientDetail({ id, onClose }: { id: string; onClose: () => void }) {
+function PatientDetail({ id, onClose, onMerged }: { id: string; onClose: () => void; onMerged: (message: string) => void }) {
+  const { user } = useAuth();
+  const [merging, setMerging] = useState(false);
   const [tab, setTab] = useState<"overview" | "notes" | "medications" | "documents">("overview");
   const [patient, setPatient] = useState<Patient | null>(null);
   const [summary, setSummary] = useState<PatientSummary | null>(null);
@@ -279,6 +282,8 @@ function PatientDetail({ id, onClose }: { id: string; onClose: () => void }) {
 
   const allergies = allergyList(patient);
   const owing = (summary?.invoices ?? []).reduce((s, i) => s + i.balance, 0);
+
+  if (merging) return <MergeDialog patient={patient} onDone={onMerged} onClose={() => setMerging(false)} />;
 
   return (
     <Modal title={`${patient.name} · ${patient.id}`} onClose={onClose} wide>
@@ -320,6 +325,12 @@ function PatientDetail({ id, onClose }: { id: string; onClose: () => void }) {
               <Detail label="Kin phone" value={patient.kinPhone} />
             </dl>
             {patient.notes && <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-600">{patient.notes}</p>}
+
+            {user?.isAdmin && (
+              <button type="button" onClick={() => setMerging(true)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-sm font-medium text-slate-600 hover:bg-slate-50">
+                Merge a duplicate registration…
+              </button>
+            )}
 
             {summary === null ? (
               <p className="text-sm text-slate-500">Loading the rest of the chart…</p>
@@ -685,7 +696,18 @@ export default function Patients() {
 
       {modal?.type === "new" && <PatientForm patient={null} onSave={save} onClose={closeModal} />}
       {modal?.type === "edit" && <PatientForm patient={modal.patient} onSave={save} onClose={closeModal} />}
-      {modal?.type === "view" && <PatientDetail id={modal.id} onClose={closeModal} />}
+      {modal?.type === "view" && (
+        <PatientDetail
+          id={modal.id}
+          onClose={closeModal}
+          onMerged={(message) => {
+            flash(message);
+            setPage(1);
+            refresh();
+            closeModal();
+          }}
+        />
+      )}
     </div>
   );
 }
