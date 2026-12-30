@@ -1,3 +1,4 @@
+import DoctorSelect from "../components/DoctorSelect";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { FileText, FlaskConical, Pencil, Plus, Search, X } from "lucide-react";
 import { laboratoryApi } from "../services/laboratory";
@@ -9,7 +10,6 @@ import type { Patient } from "../types/patients";
 import LabReportPrint from "../components/lab/LabReportPrint";
 import { formatDate, formatNaira, todayISO } from "../types/billing";
 import { loadPriceList } from "../types/pricing";
-import { useDoctors } from "../hooks/useDoctors";
 import {
   FLAGS,
   LAB_STATUSES,
@@ -59,7 +59,6 @@ function NewOrderForm({ orders, onSave, onClose }: { orders: LabOrder[]; onSave:
     };
   }, []);
   const [patient, setPatient] = useState<Patient | null>(null);
-  const { names } = useDoctors();
   const [requestedBy, setRequestedBy] = useState("");
   const [priority, setPriority] = useState<Priority>("Routine");
   const [note, setNote] = useState("");
@@ -77,6 +76,7 @@ function NewOrderForm({ orders, onSave, onClose }: { orders: LabOrder[]; onSave:
     e.preventDefault();
     if (!patient) return setError("Choose a registered patient. New patients must be registered first.");
     if (chosen.length === 0) return setError("Select at least one test.");
+    if (!requestedBy) return setError("Choose the doctor who requested the tests.");
         onSave({
       id: nextLabId(orders),
       patientId: patient.id,
@@ -99,11 +99,7 @@ function NewOrderForm({ orders, onSave, onClose }: { orders: LabOrder[]; onSave:
           </div>
           <label className="block text-sm">
             <span className="mb-1 block text-slate-600">Requested by</span>
-            <select className={inputClass} value={requestedBy} onChange={(e) => setRequestedBy(e.target.value)}>
-              {names.length === 0 ? <option value="">No doctors registered</option> : names.map((d) => (
-                <option key={d} value={d}>{d}</option>
-              ))}
-            </select>
+            <DoctorSelect className={inputClass} value={requestedBy} onChange={setRequestedBy} />
           </label>
           <label className="block text-sm">
             <span className="mb-1 block text-slate-600">Priority</span>

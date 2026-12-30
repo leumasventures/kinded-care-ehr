@@ -1,10 +1,10 @@
+import DoctorSelect from "../components/DoctorSelect";
 import { useMemo, useState, type FormEvent } from "react";
 import { ArrowRightLeft, FileText, LogOut, Plus, Search } from "lucide-react";
 import { useEffect } from "react";
 import { admissionsApi } from "../services/admissions";
 import { ApiError } from "../services/api";
 import { useAuth } from "../context/AuthContext";
-import { useDoctors } from "../hooks/useDoctors";
 import Modal from "../components/billing/Modal";
 import PatientPicker from "../components/patients/PatientPicker";
 import DocumentForm from "../components/documents/DocumentForm";
@@ -81,13 +81,12 @@ function AdmitForm({
   admissions: Admission[];
   presetWard?: WardName;
   presetBed?: string;
-  onSave: (a: Admission) => void;
+  onSave: (a: Admission) => Promise<string | void>;
   onClose: () => void;
 }) {
   const [patient, setPatient] = useState<Patient | null>(null);
   const [ward, setWard] = useState<WardName>(presetWard ?? WARD_NAMES[0]);
   const [chosenBed, setChosenBed] = useState(presetBed ?? "");
-  const { names } = useDoctors();
   const [doctor, setDoctor] = useState("");
   const [diagnosis, setDiagnosis] = useState("");
   const [date, setDate] = useState(todayISO());
@@ -96,15 +95,20 @@ function AdmitForm({
   const free = freeBeds(ward, admissions);
   const bed = free.includes(chosenBed) ? chosenBed : free[0] ?? "";
 
-  const submit = (e: FormEvent) => {
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     if (!patient) return setError("Choose a registered patient. New patients must be registered first.");
     if (admissions.some((a) => a.status === "Admitted" && a.patientId === patient.id)) return setError(`${patient.name} is already admitted.`);
     if (!diagnosis.trim()) return setError("Enter the reason for admission / diagnosis.");
-    if (!doctor || doctor.trim().length < 2) return setError("Choose a doctor. Add doctors under the Doctors page first.");
+    if (!doctor) return setError("Choose a doctor.");
     if (!bed) return setError("Choose a free bed.");
     if (date > todayISO()) return setError("Admission date can't be in the future.");
-        onSave({
+    setBusy(true);
+    setError("");
+    const failed = await onSave({
       id: nextAdmissionId(admissions),
       patientId: patient.id,
       patient: patient.name,
@@ -115,6 +119,10 @@ function AdmitForm({
       diagnosis: diagnosis.trim(),
       status: "Admitted",
     });
+    if (failed) {
+      setError(failed);
+      setBusy(false);
+    }
   };
 
   return (
@@ -136,11 +144,7 @@ function AdmitForm({
           </label>
           <label className="block text-sm">
             <span className="mb-1 block text-slate-600">Doctor</span>
-            <select className={inputClass} value={doctor} onChange={(e) => setDoctor(e.target.value)}>
-              {names.length === 0 ? <option value="">No doctors registered</option> : names.map((d) => (
-                <option key={d} value={d}>{d}</option>
-              ))}
-            </select>
+            <DoctorSelect className={inputClass} value={doctor} onChange={setDoctor} />
           </label>
           <label className="block text-sm">
             <span className="mb-1 block text-slate-600">Admission date</span>
@@ -152,7 +156,7 @@ function AdmitForm({
           <input className={inputClass} value={diagnosis} onChange={(e) => setDiagnosis(e.target.value)} />
         </label>
         {error && <p className="text-sm text-rose-600">{error}</p>}
-        <ModalButtons onClose={onClose} label="Admit" disabled={!bed} />
+        <ModalButtons onClose={onClose} label={busy ? "Admitting…" : "Admit"} disabled={!bed || busy} />
       </form>
     </Modal>
   );
@@ -376,10 +380,6 @@ export default function Admissions() {
 
   const admit = async (a: Admission) => {
     try {
-      if (!a.doctor || a.doctor.trim().length < 2) {
-        setLoadError("Choose a doctor from the directory. Add doctors under Doctors first.");
-        return;
-      }
       const { admission } = await admissionsApi.create({
         patientId: a.patientId,
         ward: a.ward,
@@ -393,7 +393,7 @@ export default function Admissions() {
       setToast("Patient admitted.");
       window.setTimeout(() => setToast(""), 3000);
     } catch (e) {
-      setLoadError(e instanceof ApiError ? e.message : "Could not admit patient.");
+      return e instanceof ApiError ? e.message : "Could not admit patient.";
     }
   };
 

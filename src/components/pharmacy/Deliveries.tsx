@@ -1,23 +1,33 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Download, Pencil, Plus, Trash2 } from "lucide-react";
-import { STORE_KEYS, usePersisted } from "../../services/store";
+import { ApiError } from "../../services/api";
+import { useAuth } from "../../context/AuthContext";
+import { suppliersApi, type SupplierInput } from "../../services/suppliers";
 import { logAudit } from "../../services/audit";
 import Modal from "../billing/Modal";
-import { formatDate, formatNaira, uid } from "../../types/billing";
-import { loadReceipts, loadSuppliers, receiptValue, type StockReceipt, type Supplier } from "../../types/suppliers";
+import { formatDate, formatNaira } from "../../types/billing";
+import { receiptValue, type StockReceipt, type Supplier } from "../../types/suppliers";
 
 const inputClass = "w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500";
+const message = (e: unknown) => (e instanceof ApiError ? e.message : "Couldn't reach the server.");
 const csvCell = (v: string) => `"${(/^[=+\-@]/.test(v) ? `'${v}` : v).replace(/"/g, '""')}"`;
 
-function SupplierForm({ supplier, others, onSave, onClose }: { supplier: Supplier | null; others: Supplier[]; onSave: (s: Supplier) => void; onClose: () => void }) {
+function SupplierForm({ supplier, onSave, onClose }: { supplier: Supplier | null; onSave: (s: SupplierInput) => Promise<string | void>; onClose: () => void }) {
   const [v, setV] = useState({ name: supplier?.name ?? "", contact: supplier?.contact ?? "", phone: supplier?.phone ?? "", email: supplier?.email ?? "", address: supplier?.address ?? "" });
   const [error, setError] = useState("");
-  const submit = (e: FormEvent) => {
+  const [busy, setBusy] = useState(false);
+  const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     const name = v.name.trim();
     if (!name) return setError("Supplier name is required.");
-    if (others.some((o) => o.id !== supplier?.id && o.name.toLowerCase() === name.toLowerCase())) return setError("A supplier with this name already exists.");
-    onSave({ id: supplier?.id ?? uid(), name, contact: v.contact.trim() || undefined, phone: v.phone.trim() || undefined, email: v.email.trim() || undefined, address: v.address.trim() || undefined });
+    setBusy(true);
+    setError("");
+    const failed = await onSave({ name, contact: v.contact.trim(), phone: v.phone.trim(), email: v.email.trim(), address: v.address.trim() });
+    if (failed) {
+      setError(failed);
+      setBusy(false);
+    }
   };
   const f = (k: keyof typeof v, label: string, span = "") => (
     <label className={`block text-sm ${span}`}><span className="mb-1 block text-slate-600">{label}</span><input className={inputClass} value={v[k]} onChange={(e) => setV({ ...v, [k]: e.target.value })} /></label>
@@ -33,7 +43,7 @@ function SupplierForm({ supplier, others, onSave, onClose }: { supplier: Supplie
         {error && <p role="alert" className="text-sm text-rose-600 sm:col-span-2">{error}</p>}
         <div className="flex justify-end gap-3 sm:col-span-2">
           <button type="button" onClick={onClose} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50">Cancel</button>
-          <button type="submit" className="rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700">Save</button>
+          <button type="submit" disabled={busy} className="disabled:opacity-50 rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700">Save</button>
         </div>
       </form>
     </Modal>
@@ -41,27 +51,53 @@ function SupplierForm({ supplier, others, onSave, onClose }: { supplier: Supplie
 }
 
 /** Pharmacy "Deliveries" tab: every stock-in with its batch, expiry, supplier and cost, plus the supplier list. */
-export default function Deliveries({ canManage }: { canManage: boolean }) {
-  const [suppliers, setSuppliers] = usePersisted<Supplier[]>(STORE_KEYS.suppliers, loadSuppliers);
-  const receipts = useMemo(() => loadReceipts().sort((a, b) => b.createdAt - a.createdAt), []);
+export default function Deliveries() {
+  const { can } = useAuth();
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [receipts, setReceipts] = useState<StockReceipt[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [supplierFilter, setSupplierFilter] = useState("all");
   const [editing, setEditing] = useState<Supplier | "new" | null>(null);
 
+  const reload = useCallback(async () => {
+    try {
+      const [s, r] = await Promise.all([suppliersApi.list(), suppliersApi.receipts()]);
+      setSuppliers(s);
+      setReceipts(r);
+      setLoadError("");
+    } catch (e) {
+      setLoadError(message(e));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+
   const rows = receipts.filter((r) => supplierFilter === "all" || r.supplierId === supplierFilter);
   const total = rows.reduce((s, r) => s + receiptValue(r), 0);
-  const deliveriesBy = (id: string) => receipts.filter((r) => r.supplierId === id).length;
 
-  const save = (s: Supplier) => {
-    const isNew = !suppliers.some((x) => x.id === s.id);
-    setSuppliers((p) => (isNew ? [...p, s] : p.map((x) => (x.id === s.id ? s : x))));
-    logAudit({ action: isNew ? "Create" : "Update", module: "Pharmacy", summary: `${isNew ? "Added" : "Updated"} supplier ${s.name}` });
+  const save = async (data: SupplierInput): Promise<string | void> => {
+    try {
+      if (editing && editing !== "new") await suppliersApi.update(editing.id, data);
+      else await suppliersApi.create(data);
+    } catch (e) {
+      return message(e);
+    }
     setEditing(null);
+    await reload();
   };
-  const remove = (s: Supplier) => {
-    if (deliveriesBy(s.id) > 0) return window.alert(`${s.name} has ${deliveriesBy(s.id)} recorded deliveries, so it can't be deleted. Delivery records are kept.`);
+  const remove = async (s: Supplier) => {
+    if (s.deliveries) return window.alert(`${s.name} has recorded deliveries, so it can't be deleted. Delivery records are kept.`);
     if (!window.confirm(`Delete supplier ${s.name}?`)) return;
-    setSuppliers((p) => p.filter((x) => x.id !== s.id));
-    logAudit({ action: "Delete", module: "Pharmacy", summary: `Deleted supplier ${s.name}` });
+    try {
+      await suppliersApi.remove(s.id);
+    } catch (e) {
+      window.alert(message(e));
+    }
+    await reload();
   };
 
   const exportCsv = () => {
@@ -79,27 +115,31 @@ export default function Deliveries({ canManage }: { canManage: boolean }) {
 
   return (
     <div className="space-y-5">
+      {loading && <p className="text-sm text-slate-400">Loading suppliers and deliveries…</p>}
+      {loadError && (
+        <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+          Couldn't load suppliers and deliveries. {loadError} <button onClick={() => void reload()} className="font-medium underline">Try again</button>
+        </p>
+      )}
       <section className="rounded-xl border border-slate-200 bg-white">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
           <h2 className="font-semibold text-slate-800">Suppliers ({suppliers.length})</h2>
-          {canManage && <button onClick={() => setEditing("new")} className="flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-sm font-medium text-blue-700 hover:bg-blue-50"><Plus size={14} /> Add supplier</button>}
+          {can("Pharmacy", "create") && <button onClick={() => setEditing("new")} className="flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-sm font-medium text-blue-700 hover:bg-blue-50"><Plus size={14} /> Add supplier</button>}
         </div>
         <ul className="divide-y divide-slate-100">
           {suppliers.map((s) => (
             <li key={s.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-sm">
               <div>
                 <p className="font-medium text-slate-800">{s.name}</p>
-                <p className="text-xs text-slate-500">{[s.contact, s.phone, s.email].filter(Boolean).join(" · ") || "No contact details"} · {deliveriesBy(s.id)} deliveries</p>
+                <p className="text-xs text-slate-500">{[s.contact, s.phone, s.email].filter(Boolean).join(" · ") || "No contact details"} · {s.deliveries ?? 0} deliveries</p>
               </div>
-              {canManage && (
-                <span className="flex gap-1">
-                  <button onClick={() => setEditing(s)} aria-label={`Edit ${s.name}`} className="rounded-md p-1.5 text-slate-500 hover:bg-blue-50 hover:text-blue-600"><Pencil size={15} /></button>
-                  <button onClick={() => remove(s)} aria-label={`Delete ${s.name}`} className="rounded-md p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600"><Trash2 size={15} /></button>
-                </span>
-              )}
+              <span className="flex gap-1">
+                {can("Pharmacy", "edit") && <button onClick={() => setEditing(s)} aria-label={`Edit ${s.name}`} className="rounded-md p-1.5 text-slate-500 hover:bg-blue-50 hover:text-blue-600"><Pencil size={15} /></button>}
+                {can("Pharmacy", "delete") && <button onClick={() => void remove(s)} aria-label={`Delete ${s.name}`} className="rounded-md p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600"><Trash2 size={15} /></button>}
+              </span>
             </li>
           ))}
-          {suppliers.length === 0 && <li className="px-5 py-6 text-center text-sm text-slate-400">No suppliers yet. Add one here, or while receiving stock.</li>}
+          {!loading && !loadError && suppliers.length === 0 && <li className="px-5 py-6 text-center text-sm text-slate-400">No suppliers yet. Add one here, or while receiving stock.</li>}
         </ul>
       </section>
 
@@ -130,13 +170,13 @@ export default function Deliveries({ canManage }: { canManage: boolean }) {
                   <td className="px-5 py-3 text-slate-500">{r.reference ?? "—"}</td>
                 </tr>
               ))}
-              {rows.length === 0 && <tr><td colSpan={8} className="px-5 py-8 text-center text-slate-400">No deliveries recorded yet. Use the receive button on a drug in Inventory.</td></tr>}
+              {!loading && !loadError && rows.length === 0 && <tr><td colSpan={8} className="px-5 py-8 text-center text-slate-400">No deliveries recorded yet. Use the receive button on a drug in Inventory.</td></tr>}
             </tbody>
           </table>
         </div>
       </section>
 
-      {editing && <SupplierForm supplier={editing === "new" ? null : editing} others={suppliers} onSave={save} onClose={() => setEditing(null)} />}
+      {editing && <SupplierForm supplier={editing === "new" ? null : editing} onSave={save} onClose={() => setEditing(null)} />}
     </div>
   );
 }

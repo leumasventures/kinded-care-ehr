@@ -6,6 +6,7 @@ export interface Supplier {
   phone?: string;
   email?: string;
   address?: string;
+  deliveries?: number; // how many deliveries are on record
 }
 
 /** One delivery of one drug. Receipts are a record: they are never edited or deleted. */
@@ -25,13 +26,4 @@ export interface StockReceipt {
   createdAt: number;
 }
 
-// TODO: replace with services/ calls (GET/POST /suppliers, /stock-receipts). The backend should add the stock and the receipt together.
-export const loadSuppliers = (): Supplier[] => [];
-export const saveSuppliers_disabled = (_list: Supplier[]) => {};
-export const loadReceipts = (): StockReceipt[] => [];
-export const saveReceipts_disabled = (_list: StockReceipt[]) => {};
-
 export const receiptValue = (r: StockReceipt) => Math.round((r.unitCost ?? 0) * r.qty * 100) / 100;
-
-export const saveSuppliers = (_s: Supplier[]) => {};
-export const saveReceipts = (_r: StockReceipt[]) => {};

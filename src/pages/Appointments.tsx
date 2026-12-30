@@ -1,3 +1,4 @@
+import DoctorSelect from "../components/DoctorSelect";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { CalendarCheck, ChevronLeft, ChevronRight, FileText, FolderOpen, HeartPulse, Pencil, Plus, Search, UserX, X } from "lucide-react";
@@ -69,7 +70,6 @@ function AppointmentForm({
   const today = todayISO();
   const [patient, setPatient] = useState<Patient | null>(() => readPatientCache().find((p) => p.id === appointment?.patientId) ?? null);
   const [phone, setPhone] = useState(appointment?.phone ?? "");
-  const { names } = useDoctors();
   const [doctor, setDoctor] = useState(appointment?.doctor ?? "");
   const [date, setDate] = useState(appointment?.date ?? (presetDate < today ? today : presetDate));
   const [chosenTime, setChosenTime] = useState(appointment?.time ?? "");
@@ -120,11 +120,7 @@ function AppointmentForm({
           </label>
           <label className="block text-sm">
             <span className="mb-1 block text-slate-600">Doctor</span>
-            <select className={inputClass} value={doctor} onChange={(e) => setDoctor(e.target.value)}>
-              {names.length === 0 ? <option value="">No doctors registered</option> : names.map((d) => (
-                <option key={d} value={d}>{d}</option>
-              ))}
-            </select>
+            <DoctorSelect className={inputClass} value={doctor} onChange={setDoctor} />
           </label>
           <label className="block text-sm">
             <span className="mb-1 block text-slate-600">Date</span>

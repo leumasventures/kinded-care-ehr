@@ -1,3 +1,4 @@
+import DoctorSelect from "../components/DoctorSelect";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { AlertTriangle, ClipboardCheck, PackagePlus, Pill, Plus, Search, Trash2 } from "lucide-react";
 import { pharmacyApi, type Prescription as RxRow } from "../services/pharmacy";
@@ -5,14 +6,14 @@ import { ApiError } from "../services/api";
 import { useAuth } from "../context/AuthContext";
 import Modal from "../components/billing/Modal";
 import Deliveries from "../components/pharmacy/Deliveries";
-import { loadReceipts, loadSuppliers, saveReceipts, saveSuppliers, type StockReceipt } from "../types/suppliers";
+import { suppliersApi, type ReceiptInput } from "../services/suppliers";
+import type { Supplier } from "../types/suppliers";
 import PatientPicker from "../components/patients/PatientPicker";
 import { allergyList, type Patient } from "../types/patients";
 import { readPatientCache } from "../services/patients";
-import { addDaysISO, formatDate, formatNaira, todayISO, uid } from "../types/billing";
+import { addDaysISO, formatDate, formatNaira, todayISO } from "../types/billing";
 import { logAudit } from "../services/audit";
 import { usePriceList } from "../services/priceList";
-import { useDoctors } from "../hooks/useDoctors";
 import {
   DRUG_CATEGORIES,
   isExpired,
@@ -52,7 +53,7 @@ function DrugForm({ drugs, onSave, onClose }: { drugs: Drug[]; onSave: (d: Drug)
   const [stock, setStock] = useState("0");
   const [reorderAt, setReorderAt] = useState("20");
   const [price, setPrice] = useState("");
-  const [expiry, setExpiry] = useState(addDaysISO(todayISO(), 365));
+  const [expiry, setExpiry] = useState(""); // never pre-filled: an invented date would hide expired stock
   const [error, setError] = useState("");
 
   const submit = (e: FormEvent) => {
@@ -61,6 +62,7 @@ function DrugForm({ drugs, onSave, onClose }: { drugs: Drug[]; onSave: (d: Drug)
     if (!n) return setError("Drug name is required.");
     if (drugs.some((d) => d.name.toLowerCase() === n.toLowerCase())) return setError("That drug is already in the inventory.");
     if (Number(stock) < 0 || Number(reorderAt) < 0 || Number(price || 0) < 0) return setError("Numbers can't be negative.");
+    if (Number(stock) > 0 && !expiry) return setError("Enter the earliest expiry date of the opening stock.");
         onSave({
       sku: nextSku(drugs),
       name: n,
@@ -106,7 +108,7 @@ function DrugForm({ drugs, onSave, onClose }: { drugs: Drug[]; onSave: (d: Drug)
             <input type="number" min="0" step="0.01" className={inputClass} value={price} onChange={(e) => setPrice(e.target.value)} />
           </label>
           <label className="block text-sm">
-            <span className="mb-1 block text-slate-600">Expiry date</span>
+            <span className="mb-1 block text-slate-600">Earliest expiry date</span>
             <input type="date" className={inputClass} value={expiry} onChange={(e) => setExpiry(e.target.value)} />
           </label>
         </div>
@@ -118,10 +120,14 @@ function DrugForm({ drugs, onSave, onClose }: { drugs: Drug[]; onSave: (d: Drug)
   );
 }
 
-type ReceiveDetails = { batch?: string; supplierId?: string; supplier?: string; unitCost?: number; reference?: string };
-
-function ReceiveForm({ drug, onSave, onClose }: { drug: Drug; onSave: (qty: number, expiry: string, d: ReceiveDetails) => void; onClose: () => void }) {
-  const suppliers = useMemo(() => loadSuppliers(), []);
+function ReceiveForm({ drug, onSave, onClose }: { drug: Drug; onSave: (d: Omit<ReceiptInput, "drugId">) => Promise<string | void>; onClose: () => void }) {
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [suppliersError, setSuppliersError] = useState("");
+  useEffect(() => {
+    suppliersApi.list().then(setSuppliers).catch(() => setSuppliersError("The supplier list could not be loaded. You can still type a new name."));
+  }, []);
+  const [receiptId] = useState(() => crypto.randomUUID());
+  const [busy, setBusy] = useState(false);
   const [qty, setQty] = useState("");
   const [expiry, setExpiry] = useState(addDaysISO(todayISO(), 365));
   const [batch, setBatch] = useState("");
@@ -131,22 +137,30 @@ function ReceiveForm({ drug, onSave, onClose }: { drug: Drug; onSave: (qty: numb
   const [reference, setReference] = useState("");
   const [error, setError] = useState("");
 
-  const submit = (e: FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     const n = Math.floor(Number(qty));
     if (!(n > 0)) return setError("Enter a quantity above 0.");
     if (expiry <= todayISO()) return setError("The new batch's expiry date must be in the future.");
     if (unitCost && !(Number(unitCost) >= 0)) return setError("Enter the cost per unit as a number.");
-    let id = supplierId;
-    let name = suppliers.find((s) => s.id === supplierId)?.name;
-    if (supplierId === "__new") {
-      name = newSupplier.trim();
-      if (!name) return setError("Enter the new supplier's name.");
-      const existing = suppliers.find((s) => s.name.toLowerCase() === name!.toLowerCase());
-      id = existing?.id ?? uid();
-      if (!existing) saveSuppliers([...suppliers, { id, name }]);
+    if (supplierId === "__new" && !newSupplier.trim()) return setError("Enter the new supplier's name.");
+    setBusy(true);
+    setError("");
+    const failed = await onSave({
+      id: receiptId,
+      qty: n,
+      expiry,
+      batch: batch.trim(),
+      supplierId: supplierId === "__new" ? "" : supplierId,
+      newSupplier: supplierId === "__new" ? newSupplier.trim() : "",
+      unitCost: unitCost ? Number(unitCost) : undefined,
+      reference: reference.trim(),
+    });
+    if (failed) {
+      setError(failed);
+      setBusy(false);
     }
-    onSave(n, expiry, { batch: batch.trim() || undefined, supplierId: id || undefined, supplier: name, unitCost: unitCost ? Number(unitCost) : undefined, reference: reference.trim() || undefined });
   };
 
   return (
@@ -191,8 +205,9 @@ function ReceiveForm({ drug, onSave, onClose }: { drug: Drug; onSave: (qty: numb
             </label>
           )}
         </div>
+        {suppliersError && <p className="text-sm text-amber-700">{suppliersError}</p>}
         {error && <p className="text-sm text-rose-600">{error}</p>}
-        <Buttons onClose={onClose} label="Receive" />
+        <Buttons onClose={onClose} label={busy ? "Saving…" : "Receive"} />
       </form>
     </Modal>
   );
@@ -200,8 +215,9 @@ function ReceiveForm({ drug, onSave, onClose }: { drug: Drug; onSave: (qty: numb
 
 const REASONS = ["Stock count correction", "Damaged", "Expired write-off", "Other"];
 
-function CountForm({ drug, onSave, onClose }: { drug: Drug; onSave: (qty: number) => void; onClose: () => void }) {
+function CountForm({ drug, onSave, onClose }: { drug: Drug; onSave: (qty: number, reason: string, expiry: string) => void; onClose: () => void }) {
   const [qty, setQty] = useState(String(drug.stock));
+  const [expiry, setExpiry] = useState(drug.expiry);
   const [reason, setReason] = useState(REASONS[0]);
   const [error, setError] = useState("");
 
@@ -209,7 +225,7 @@ function CountForm({ drug, onSave, onClose }: { drug: Drug; onSave: (qty: number
     e.preventDefault();
     const n = Math.floor(Number(qty));
     if (!(n >= 0)) return setError("Enter the counted quantity (0 or more).");
-        onSave(n);
+        onSave(n, reason, expiry);
   };
 
   return (
@@ -228,6 +244,10 @@ function CountForm({ drug, onSave, onClose }: { drug: Drug; onSave: (qty: number
                 <option key={r}>{r}</option>
               ))}
             </select>
+          </label>
+          <label className="col-span-2 block text-sm">
+            <span className="mb-1 block text-slate-600">Earliest expiry date on the shelf</span>
+            <input type="date" className={inputClass} value={expiry} onChange={(e) => setExpiry(e.target.value)} />
           </label>
         </div>
         {error && <p className="text-sm text-rose-600">{error}</p>}
@@ -268,7 +288,6 @@ function DispenseForm({
 }) {
   const available = drugs.filter((d) => d.stock > 0 && !isExpired(d)).sort((a, b) => a.name.localeCompare(b.name));
   const [patient, setPatient] = useState<Patient | null>(preset?.patient ?? null);
-  const { names } = useDoctors();
   const [prescriber, setPrescriber] = useState(preset?.prescriber ?? "");
   const matched = (preset?.lines ?? []).map((l) => ({
     ...l,
@@ -334,11 +353,7 @@ function DispenseForm({
           <PatientPicker value={patient} onChange={setPatient} autoFocus={!preset} showAllergies disabled={!!preset} />
           <label className="block text-sm">
             <span className="mb-1 block text-slate-600">Prescribed by</span>
-            <select className={inputClass} value={prescriber} onChange={(e) => setPrescriber(e.target.value)}>
-              {names.length === 0 ? <option value="">No doctors registered</option> : names.map((d) => (
-                <option key={d} value={d}>{d}</option>
-              ))}
-            </select>
+            <DoctorSelect className={inputClass} value={prescriber} onChange={setPrescriber} />
           </label>
         </div>
 
@@ -400,11 +415,11 @@ function mapDrug(raw: Record<string, unknown>): Drug {
     sku: id,
     name: label || name,
     category: (raw.category as Drug["category"]) || "Consumables",
-    unit: String(raw.unit ?? "unit"),
+    unit: String(raw.unit || "unit"),
     stock,
     reorderAt: Number(raw.reorderLevel ?? raw.reorderAt ?? 10) || 10,
     price,
-    expiry: String(raw.expiry ?? "2099-12-31").slice(0, 10),
+    expiry: String(raw.expiry ?? "").slice(0, 10), // "" means no date recorded
   } as Drug;
 }
 
@@ -533,58 +548,47 @@ export default function Pharmacy() {
     }
   };
 
-  const receive = async (qty: number, expiry: string, d: ReceiveDetails) => {
+  const receive = async (d: Omit<ReceiptInput, "drugId">): Promise<string | void> => {
     if (!target) return;
+    let repeated = false;
     try {
-      const id = String((target as { id?: string }).id || target.sku);
-      const { drug } = await pharmacyApi.stock(id, {
-        delta: qty,
-        reason: `Delivery${d.supplier ? ` from ${d.supplier}` : ""}${d.batch ? `, batch ${d.batch}` : ""}${expiry ? `, exp ${expiry}` : ""}`,
-      });
-      setDrugs((prev) =>
-        prev.map((x) =>
-          (x.sku === target.sku || (x as { id?: string }).id === id)
-            ? { ...x, ...drug, stock: (drug as { stockQty?: number; stock?: number }).stockQty ?? (drug as { stock?: number }).stock ?? x.stock + qty }
-            : x
-        )
-      );
-      setModal(null);
-      setToast("Stock received and saved.");
-      window.setTimeout(() => setToast(""), 3000);
+      ({ repeated } = await suppliersApi.receive({ ...d, drugId: String((target as { id?: string }).id || target.sku) }));
     } catch (e) {
-      alert(e instanceof ApiError ? e.message : "Could not update stock.");
+      return e instanceof ApiError ? e.message : "Couldn't reach the server. Press Receive again; the stock won't be added twice.";
     }
+    await refresh().catch(() => setLoadError("The delivery was saved, but the list could not be refreshed. Reload the page."));
+    setModal(null);
+    setToast(repeated ? "That delivery had already been saved, so nothing was added again. Check the Deliveries tab." : "Stock received and saved.");
+    window.setTimeout(() => setToast(""), 5000);
   };
 
-  const recount = async (qty: number) => {
+  const recount = async (qty: number, reason: string, expiry: string) => {
     if (!target) return;
+    const id = String((target as { id?: string }).id || target.sku);
+    const delta = qty - (Number(target.stock) || 0);
+    const dated = expiry !== "" && expiry !== target.expiry;
+    if (delta === 0 && !dated) return setModal(null);
     try {
-      const id = String((target as { id?: string }).id || target.sku);
-      const current = Number(target.stock) || 0;
-      const delta = qty - current;
-      if (delta === 0) {
-        setModal(null);
-        return;
-      }
-      const { drug } = await pharmacyApi.stock(id, { delta, reason: "Stock count adjustment" });
-      setDrugs((prev) =>
-        prev.map((x) =>
-          (x.sku === target.sku || (x as { id?: string }).id === id)
-            ? { ...x, ...drug, stock: (drug as { stockQty?: number; stock?: number }).stockQty ?? qty }
-            : x
-        )
-      );
+      if (delta !== 0) await pharmacyApi.stock(id, { delta, reason });
+      if (dated) await pharmacyApi.editDrug(id, { expiry });
       setModal(null);
       setToast("Stock count saved.");
       window.setTimeout(() => setToast(""), 3000);
     } catch (e) {
-      alert(e instanceof ApiError ? e.message : "Could not update stock.");
+      setModal(null); // the list below shows what was actually saved
+      alert(e instanceof ApiError ? e.message : "Could not update stock. Check the figures before trying again.");
     }
+    await refresh().catch(() => setLoadError("Could not refresh the list. Reload the page."));
   };
 
-  const remove = (d: Drug) => {
-    if (window.confirm(`Remove ${d.name} from the inventory? Its stock record will be deleted.`)) {
-      setDrugs((prev) => prev.filter((x) => x.sku !== d.sku));
+  // Drugs are switched off rather than deleted, because past dispensing and delivery records refer to them.
+  const remove = async (d: Drug) => {
+    if (!window.confirm(`Remove ${d.name} from the inventory? Its history is kept.`)) return;
+    try {
+      await pharmacyApi.editDrug(String((d as { id?: string }).id || d.sku), { active: false });
+      await refresh();
+    } catch (e) {
+      window.alert(e instanceof ApiError ? e.message : "Could not remove the drug.");
     }
   };
 
@@ -671,7 +675,7 @@ export default function Pharmacy() {
       </div>
 
       {tab === "deliveries" ? (
-        <Deliveries canManage={can("Pharmacy", "create")} />
+        <Deliveries />
       ) : tab === "inventory" ? (
         <>
           <div className="flex flex-wrap items-center gap-3">
@@ -724,7 +728,7 @@ export default function Pharmacy() {
                       </td>
                       <td className="px-5 py-3 text-right text-slate-600">{formatNaira(priceOf(d))}</td>
                       <td className="px-5 py-3">
-                        <span className={expired ? "font-semibold text-rose-600" : soon ? "text-amber-600" : "text-slate-600"}>{formatDate(d.expiry)}</span>
+                        <span className={expired ? "font-semibold text-rose-600" : soon ? "text-amber-600" : "text-slate-600"}>{d.expiry ? formatDate(d.expiry) : "Not recorded"}</span>
                         {expired && <span className="ml-2 rounded bg-rose-50 px-1.5 py-0.5 text-xs text-rose-700">Expired</span>}
                         {soon && <span className="ml-2 rounded bg-amber-50 px-1.5 py-0.5 text-xs text-amber-700">Soon</span>}
                       </td>
@@ -807,15 +811,18 @@ export default function Pharmacy() {
           drugs={drugs}
           onSave={async (d) => {
             try {
-              const { drug } = await pharmacyApi.addDrug({
+              await pharmacyApi.addDrug({
                 name: d.name,
                 form: (d as { form?: string }).form,
                 strength: (d as { strength?: string }).strength,
                 unitPrice: Number(d.price) || 0,
                 stockQty: Number(d.stock) || 0,
                 reorderLevel: Number(d.reorderAt) || 10,
+                category: d.category,
+                unit: d.unit,
+                expiry: d.expiry || undefined,
               });
-              setDrugs((prev) => [...prev, { ...d, ...drug, id: (drug as { id?: string }).id || d.sku } as Drug]);
+              await refresh();
             } catch (e) {
               alert(e instanceof ApiError ? e.message : "Could not save drug.");
               return;

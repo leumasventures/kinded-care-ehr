@@ -38,6 +38,9 @@ export interface DrugInput {
   unitPrice: number;
   stockQty?: number;
   reorderLevel?: number;
+  category?: string;
+  unit?: string;
+  expiry?: string;
 }
 
 export interface StockInput {
@@ -109,7 +112,7 @@ export const pharmacyApi = {
   drugs: async (f: { search?: string; lowStock?: boolean; limit?: number } = {}) =>
     (await api.get<{ drugs: Drug[] }>(`/pharmacy/drugs${qs(f)}`)).drugs ?? [],
   addDrug: (data: DrugInput) => api.post<{ drug: Drug }>("/pharmacy/drugs", data),
-  editDrug: (id: string, data: Partial<DrugInput>) =>
+  editDrug: (id: string, data: Partial<DrugInput> & { active?: boolean }) =>
     api.put<{ drug: Drug }>(`/pharmacy/drugs/${id}`, data),
   stock: (id: string, data: StockInput) =>
     api.post<{ drug: Drug }>(`/pharmacy/drugs/${id}/stock`, data),
