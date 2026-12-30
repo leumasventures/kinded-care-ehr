@@ -249,6 +249,7 @@ function PatientDetail({ id, onClose, onMerged }: { id: string; onClose: () => v
   const [tab, setTab] = useState<"overview" | "notes" | "medications" | "documents">("overview");
   const [patient, setPatient] = useState<Patient | null>(null);
   const [summary, setSummary] = useState<PatientSummary | null>(null);
+  const [summaryError, setSummaryError] = useState("");
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -261,7 +262,7 @@ function PatientDetail({ id, onClose, onMerged }: { id: string; onClose: () => v
     patientsApi
       .summary(id)
       .then((r) => !stale && setSummary(r.summary))
-      .catch(() => !stale && setSummary({}));
+      .catch((e) => !stale && setSummaryError(failure(e))); // an empty chart must never stand in for one that failed to load
     return () => {
       stale = true;
     };
@@ -332,7 +333,11 @@ function PatientDetail({ id, onClose, onMerged }: { id: string; onClose: () => v
               </button>
             )}
 
-            {summary === null ? (
+            {summaryError ? (
+              <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-2 text-sm text-rose-700">
+                Couldn't load appointments, admissions, lab, billing and pharmacy records. {summaryError} Close the record and open it again.
+              </p>
+            ) : summary === null ? (
               <p className="text-sm text-slate-500">Loading the rest of the chart…</p>
             ) : (
               <div className="grid gap-4 md:grid-cols-2">
@@ -353,7 +358,7 @@ function PatientDetail({ id, onClose, onMerged }: { id: string; onClose: () => v
                 {summary.admissions && (
                   <Section title={`Admissions (${summary.admissions.length})`}>
                     <ul className="divide-y divide-slate-100 text-sm">
-                      {summary.admissions.map((a) => (
+                      {summary.admissions.slice(0, 4).map((a) => (
                         <li key={a.id} className={rowClass}>
                           <span className="text-slate-700">
                             {[a.ward, a.bed].filter(Boolean).join(" · ") || "No bed"} · {formatDate(a.admittedAt.slice(0, 10))}
@@ -369,7 +374,7 @@ function PatientDetail({ id, onClose, onMerged }: { id: string; onClose: () => v
                 {summary.labOrders && (
                   <Section title={`Lab orders (${summary.labOrders.length})`}>
                     <ul className="divide-y divide-slate-100 text-sm">
-                      {summary.labOrders.map((l) => (
+                      {summary.labOrders.slice(0, 4).map((l) => (
                         <li key={l.id} className={rowClass}>
                           <span className="text-slate-700">{l.tests.map((t) => t.name).join(", ")}</span>
                           <span className="shrink-0 text-slate-500">{l.status}</span>
@@ -383,13 +388,13 @@ function PatientDetail({ id, onClose, onMerged }: { id: string; onClose: () => v
                 {(summary.invoices || summary.prescriptions) && (
                   <Section title="Billing & pharmacy">
                     <ul className="divide-y divide-slate-100 text-sm">
-                      {(summary.invoices ?? []).map((i) => (
+                      {[...(summary.invoices ?? [])].sort((a, b) => Number(b.balance > 0) - Number(a.balance > 0)).slice(0, 5).map((i) => (
                         <li key={i.id} className={rowClass}>
                           <span className="text-slate-700">{i.number}</span>
                           <span className="text-slate-500">{i.status} · {formatNaira(i.balance)} due</span>
                         </li>
                       ))}
-                      {(summary.prescriptions ?? []).map((r) => (
+                      {(summary.prescriptions ?? []).slice(0, 5).map((r) => (
                         <li key={r.id} className={rowClass}>
                           <span className="text-slate-700">{r.id} · {r.drug}</span>
                           <span className="text-slate-500">{r.status}</span>
