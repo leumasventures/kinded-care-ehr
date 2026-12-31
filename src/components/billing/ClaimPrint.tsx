@@ -1,6 +1,6 @@
 import { createPortal } from "react-dom";
 import { Printer, X } from "lucide-react";
-import { HOSPITAL, formatDate, formatNaira } from "../../types/billing";
+import { HOSPITAL, contactLine, formatDate, formatNaira } from "../../types/billing";
 import { claimTotal, type Claim } from "../../types/claims";
 
 const printCss = `
@@ -25,7 +25,7 @@ export default function ClaimPrint({ claim, onClose }: { claim: Claim; onClose: 
       <div className="claim-sheet mx-auto max-w-3xl rounded-xl bg-white p-10 text-slate-800 shadow-xl">
         <header className="border-b-2 border-slate-800 pb-3 text-center">
           <h1 className="text-2xl font-bold">{HOSPITAL.name}</h1>
-          <p className="text-xs text-slate-600">{HOSPITAL.address} · {HOSPITAL.phone} · {HOSPITAL.email}</p>
+          <p className="text-xs text-slate-600">{[HOSPITAL.address, contactLine()].filter(Boolean).join(" · ")}</p>
         </header>
         <h2 className="mt-5 text-xl font-semibold uppercase tracking-wide">Claim schedule</h2>
         <div className="mt-3 grid grid-cols-2 gap-1 text-sm">

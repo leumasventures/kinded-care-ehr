@@ -41,11 +41,3 @@ export function loadSettings(): AppSettings {
     notify: { ...DEFAULT_SETTINGS.notify },
   };
 }
-
-export function saveSettings(_s: AppSettings): void {
-  /* use settings API when wired */
-}
-
-export function clearSavedSettings(): void {
-  /* no browser settings store */
-}

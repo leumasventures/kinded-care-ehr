@@ -14,6 +14,7 @@ import {
   type PaymentMethod,
 } from "../../types/billing";
 import { loadPriceList } from "../../types/pricing";
+import { billingDefaults } from "../../services/hospital";
 
 const inputClass =
   "w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500";
@@ -26,21 +27,21 @@ interface DraftItem {
 }
 
 interface InvoiceFormProps {
-  number: string;
-  onSave: (invoice: Invoice) => void;
+  /** Returns an error to show, or null once the invoice is saved. */
+  onSave: (invoice: Invoice) => Promise<string | null>;
   onCancel: () => void;
 }
 
 const blankItem = (): DraftItem => ({ id: uid(), description: "", qty: "1", unitPrice: "" });
 
-export default function InvoiceForm({ number, onSave, onCancel }: InvoiceFormProps) {
+export default function InvoiceForm({ onSave, onCancel }: InvoiceFormProps) {
   const [patient, setPatient] = useState<Patient | null>(null);
-  const [phone, setPhone] = useState("");
   const [date, setDate] = useState(todayISO());
-  const [dueDate, setDueDate] = useState(addDaysISO(todayISO(), 14));
+  const [dueDate, setDueDate] = useState(() => addDaysISO(todayISO(), billingDefaults().invoiceDueDays));
   const [items, setItems] = useState<DraftItem[]>([blankItem()]);
   const [discount, setDiscount] = useState("0");
-  const [vatRate, setVatRate] = useState("0");
+  const [vatRate, setVatRate] = useState(() => String(billingDefaults().vatPercent));
+  const [busy, setBusy] = useState(false);
   const [notes, setNotes] = useState("");
   const [payAmount, setPayAmount] = useState("");
   const [payMethod, setPayMethod] = useState<PaymentMethod>("Cash");
@@ -79,8 +80,9 @@ export default function InvoiceForm({ number, onSave, onCancel }: InvoiceFormPro
   const removeItem = (id: string) =>
     setItems((prev) => (prev.length > 1 ? prev.filter((i) => i.id !== id) : prev));
 
-  const onSubmit = (e: FormEvent) => {
+  const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (busy) return;
 
     const validItems = parsedItems.filter((i) => i.description && i.qty > 0 && i.unitPrice > 0);
     const initialPayment = Number(payAmount) || 0;
@@ -95,13 +97,13 @@ export default function InvoiceForm({ number, onSave, onCancel }: InvoiceFormPro
     if (initialPayment < 0 || initialPayment > totals.total)
       return setError("Initial payment can't be negative or more than the invoice total.");
 
-    // TODO: POST to the backend via a services/ call
-    onSave({
+    setBusy(true);
+    setError("");
+    const failed = await onSave({
       id: uid(),
-      number,
+      number: "", // the server numbers it
       patientId: patient.id,
       patient: patient.name,
-      patientPhone: phone.trim() || undefined,
       date,
       dueDate,
       items: validItems,
@@ -113,17 +115,15 @@ export default function InvoiceForm({ number, onSave, onCancel }: InvoiceFormPro
           ? [{ id: uid(), date, amount: initialPayment, method: payMethod, reference: payRef.trim() || undefined }]
           : [],
     });
+    setBusy(false);
+    if (failed) setError(failed);
   };
 
   return (
-    <Modal title={`New Invoice ${number}`} onClose={onCancel} wide>
+    <Modal title="New Invoice" onClose={onCancel} wide>
       <form onSubmit={onSubmit} className="space-y-5">
         <div className="grid gap-4 sm:grid-cols-2">
-          <PatientPicker value={patient} onChange={(p) => { setPatient(p); if (p && !phone) setPhone(p.phone); }} autoFocus />
-          <label className="block text-sm">
-            <span className="mb-1 block text-slate-600">Phone (optional)</span>
-            <input className={inputClass} value={phone} onChange={(e) => setPhone(e.target.value)} />
-          </label>
+          <PatientPicker value={patient} onChange={setPatient} autoFocus />
           <label className="block text-sm">
             <span className="mb-1 block text-slate-600">Invoice date</span>
             <input type="date" className={inputClass} value={date} onChange={(e) => setDate(e.target.value)} />
@@ -263,8 +263,8 @@ export default function InvoiceForm({ number, onSave, onCancel }: InvoiceFormPro
           <button type="button" onClick={onCancel} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50">
             Cancel
           </button>
-          <button type="submit" className="rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700">
-            Create Invoice
+          <button type="submit" disabled={busy} className="disabled:opacity-60 rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700">
+            {busy ? "Saving…" : "Create Invoice"}
           </button>
         </div>
       </form>

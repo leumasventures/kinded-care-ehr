@@ -2,7 +2,7 @@ import { useState, type FormEvent, type KeyboardEvent } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { AlertTriangle, Eye, EyeOff, Loader2 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
-import { HOSPITAL } from "../types/billing";
+import { useHospital } from "../services/hospital";
 
 const inputClass =
   "w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500";
@@ -25,6 +25,7 @@ const writeStored = (key: string, value: string | null) => {
 };
 
 export default function Login() {
+  const hospital = useHospital();
   const { user, login, ready } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
@@ -67,9 +68,9 @@ export default function Login() {
       <div className="w-full max-w-sm">
         <div className="mb-6 text-center">
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-blue-600 text-xl font-bold text-white" aria-hidden="true">
-            {HOSPITAL.name.trim().charAt(0).toUpperCase() || "H"}
+            {hospital.name.trim().charAt(0).toUpperCase() || "H"}
           </div>
-          <h1 className="mt-3 text-xl font-semibold text-slate-800">{HOSPITAL.name}</h1>
+          <h1 className="mt-3 text-xl font-semibold text-slate-800">{hospital.name}</h1>
           <p className="text-sm text-slate-500">Sign in to your account</p>
         </div>
 

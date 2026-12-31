@@ -1,6 +1,6 @@
 import { createPortal } from "react-dom";
 import { Printer, X } from "lucide-react";
-import { HOSPITAL, formatDate } from "../../types/billing";
+import { HOSPITAL, contactLine, formatDate } from "../../types/billing";
 import type { LabOrder } from "../../types/laboratory";
 
 const printCss = `
@@ -32,7 +32,7 @@ export default function LabReportPrint({ order, onClose }: { order: LabOrder; on
           <h1 className="text-2xl font-bold">{HOSPITAL.name}</h1>
           <p className="text-sm text-slate-600">{HOSPITAL.address}</p>
           <p className="text-sm text-slate-600">
-            {HOSPITAL.phone} · {HOSPITAL.email}
+            {contactLine()}
           </p>
           <p className="mt-3 text-lg font-semibold tracking-wide">LABORATORY REPORT</p>
         </div>

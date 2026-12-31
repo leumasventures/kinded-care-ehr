@@ -6,8 +6,9 @@ import { doctorsApi } from "../services/doctors";
 import { ApiError } from "../services/api";
 import Modal from "../components/billing/Modal";
 import { formatDate, todayISO } from "../types/billing";
-import { SLOTS, fmtTime, isActive, nowHHmm, loadAppointments } from "../types/appointments";
-import { loadAdmissions } from "../types/admissions";
+import { SLOTS, fmtTime, isActive, nowHHmm, type Appointment } from "../types/appointments";
+import { appointmentsApi } from "../services/appointment";
+import { admissionsApi } from "../services/admissions";
 import {
   DAY_LABELS,
   DOCTOR_STATUSES,
@@ -132,6 +133,16 @@ export default function Doctors() {
   const [doctors, setDoctors] = useState<Doctor[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
+  // Each doctor's day: upcoming appointments and the patients admitted under them.
+  const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [inWard, setInWard] = useState<{ id: string; doctor: string; patient: string; bed: string; admittedOn: string }[]>([]);
+  const seesAppointments = can("Appointments", "view");
+  const seesAdmissions = can("Admissions", "view");
+  useEffect(() => {
+    const failed = () => setLoadError("Could not load appointments or admissions, so the counts below may be incomplete.");
+    if (seesAppointments) appointmentsApi.list({ from: todayISO(), limit: 1000 }).then(setAppointments).catch(failed);
+    if (seesAdmissions) admissionsApi.list({ status: "Admitted", limit: 500 }).then((list) => setInWard(list.map((a) => ({ id: a.id, doctor: a.doctor ?? "", patient: a.patientName ?? (a as { patient?: string }).patient ?? a.patientId, bed: a.bed ?? "", admittedOn: String((a as { admittedOn?: string }).admittedOn ?? a.admittedAt ?? "").slice(0, 10) })))).catch(failed);
+  }, [seesAppointments, seesAdmissions]);
   useEffect(() => {
     (async () => {
       try {
@@ -161,10 +172,10 @@ export default function Doctors() {
   const now = nowHHmm();
 
   const todayAppts = (d: Doctor) =>
-    loadAppointments().filter((a) => a.doctor === d.name && a.date === today && isActive(a.status)).sort((a, b) => a.time.localeCompare(b.time));
+    appointments.filter((a) => a.doctor === d.name && a.date === today && isActive(a.status)).sort((a, b) => a.time.localeCompare(b.time));
   const capacity = (d: Doctor) => SLOTS.filter((t) => t >= d.start && t < d.end).length;
-  const admitted = (d: Doctor) => loadAdmissions().filter((a) => a.doctor === d.name && a.status === "Admitted");
-  const upcomingCount = (d: Doctor) => loadAppointments().filter((a) => a.doctor === d.name && a.date >= today && a.status === "Scheduled").length;
+  const admitted = (d: Doctor) => inWard.filter((a) => a.doctor === d.name);
+  const upcomingCount = (d: Doctor) => appointments.filter((a) => a.doctor === d.name && a.date >= today && a.status === "Scheduled").length;
 
   const stats = [
     { label: "Doctors", value: doctors.length },
@@ -385,7 +396,7 @@ export default function Doctors() {
       </div>
 
       <p className="text-xs text-slate-400">
-        Appointment and admission figures come from the Appointments and Admissions data. Doctors added here are not yet offered in booking forms until a shared doctor list is connected to the backend.
+        Appointment and admission figures come from the Appointments and Admissions data. Doctors added here can be chosen on the booking, admission, lab and pharmacy forms.
       </p>
 
       {modal?.type === "new" && <DoctorForm doctor={null} doctors={doctors} onSave={save} onClose={() => setModal(null)} />}

@@ -2,9 +2,8 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import { useAuth } from "../context/AuthContext";
 import { settingsApi } from "../services/settings";
 import { ApiError } from "../services/api";
-import { logAudit } from "../services/audit";
-import BackupPanel from "../components/settings/BackupPanel";
-import { DEFAULT_SETTINGS, clearSavedSettings, loadSettings, saveSettings, type AppSettings } from "../types/settings";
+import { applySettings } from "../services/hospital";
+import { DEFAULT_SETTINGS, loadSettings, type AppSettings } from "../types/settings";
 
 const inputClass =
   "w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 disabled:bg-slate-50 disabled:text-slate-500";
@@ -38,22 +37,26 @@ export default function Settings() {
   const canEdit = can("Settings", "edit");
 
   const [saved, setSavedSettings] = useState<AppSettings>(loadSettings);
+  const [form, setForm] = useState<AppSettings>(saved);
+  // Nothing can be edited until the saved values have arrived, so blanks can never overwrite them.
+  const [loaded, setLoaded] = useState(false);
+  const [busy, setBusy] = useState(false);
   useEffect(() => {
     let live = true;
     settingsApi
       .get()
       .then((s) => {
         if (!live) return;
-        setForm(s as AppSettings);
-        setSavedSettings(s as AppSettings);
+        setForm(s);
+        setSavedSettings(s);
+        setLoaded(true);
       })
-      .catch(() => undefined);
+      .catch((e) => live && setError(e instanceof ApiError ? e.message : "Could not load the settings."));
     return () => {
       live = false;
     };
   }, []);
 
-  const [form, setForm] = useState<AppSettings>(saved);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const timer = useRef<number | undefined>(undefined);
@@ -82,7 +85,7 @@ export default function Settings() {
     if (!within(form.invoiceDueDays, 0, 365)) return "Invoice due days must be between 0 and 365.";
     if (!within(form.vatPercent, 0, 100)) return "VAT must be between 0 and 100%.";
     if (!within(form.sessionTimeoutMins, 5, 480)) return "Session timeout must be between 5 and 480 minutes.";
-    if (!within(form.minPasswordLength, 6, 64)) return "Minimum password length must be between 6 and 64.";
+    if (!within(form.minPasswordLength, 8, 64)) return "Minimum password length must be between 8 and 64.";
     return "";
   };
 
@@ -101,53 +104,24 @@ export default function Settings() {
       },
       invoiceFooter: form.invoiceFooter.trim(),
     };
-    // TODO: PUT /settings via a services/ call
-    const changed = [
-      (Object.keys(clean.hospital) as (keyof typeof clean.hospital)[]).some((k) => clean.hospital[k] !== saved.hospital[k]) && "hospital profile",
-      (clean.invoiceDueDays !== saved.invoiceDueDays || clean.vatPercent !== saved.vatPercent || clean.invoiceFooter !== saved.invoiceFooter) && "billing defaults",
-      (JSON.stringify(clean.notify) !== JSON.stringify(saved.notify) || clean.lowStockThreshold !== saved.lowStockThreshold) && "notifications",
-      (clean.sessionTimeoutMins !== saved.sessionTimeoutMins || clean.minPasswordLength !== saved.minPasswordLength) && "security",
-    ].filter(Boolean);
-    logAudit({ action: changed.includes("security") ? "Security" : "Update", module: "Settings", summary: "Updated settings", detail: changed.length ? `Changed: ${changed.join(", ")}` : undefined });
+    setError("");
+    setBusy(true);
     try {
-      const res = await settingsApi.update(clean);
-      const raw = (res as { settings?: typeof clean }).settings ?? (res as unknown as typeof clean);
-      const settings = {
-        ...DEFAULT_SETTINGS,
-        ...raw,
-        hospital: { ...DEFAULT_SETTINGS.hospital, ...(raw as typeof clean)?.hospital },
-        notify: { ...DEFAULT_SETTINGS.notify, ...(raw as typeof clean)?.notify },
-      };
+      const { settings } = await settingsApi.update(clean);
       setSavedSettings(settings);
       setForm(settings);
-      flash("Settings saved to the database.");
-      return;
+      applySettings(settings); // headers and printouts change at once
+      flash("Settings saved.");
     } catch (e) {
-      flash(e instanceof ApiError ? e.message : "Could not save settings.");
-      return;
+      setError(e instanceof ApiError ? e.message : "Could not save settings.");
+    } finally {
+      setBusy(false);
     }
-    saveSettings(clean);
-    setSavedSettings(clean);
-    setForm(clean);
-    setError("");
-    flash("Settings saved. New printouts will use the updated hospital details.");
   };
 
   const discard = () => {
     setForm(saved);
     setError("");
-  };
-
-  const resetDefaults = () => {
-    if (!window.confirm("Reset all settings to their defaults? This also clears your saved hospital details.")) return;
-    clearSavedSettings();
-    saveSettings(DEFAULT_SETTINGS); // keeps the live printout header in step
-    clearSavedSettings();
-    setSavedSettings(DEFAULT_SETTINGS);
-    setForm(DEFAULT_SETTINGS);
-    setError("");
-    logAudit({ action: "Update", module: "Settings", summary: "Reset all settings to defaults" });
-    flash("Settings reset to defaults.");
   };
 
   const h = form.hospital;
@@ -163,8 +137,8 @@ export default function Settings() {
     <form onSubmit={onSubmit} className="max-w-3xl space-y-6">
       {!canEdit && <p className="rounded-lg bg-slate-50 px-4 py-3 text-sm text-slate-600">You can view these settings but don't have permission to change them.</p>}
 
-      <fieldset disabled={!canEdit} className="space-y-6">
-        <Section title="Hospital Profile" hint="Shown at the top of invoices, lab reports and the printed price list.">
+      <fieldset disabled={!canEdit || !loaded} className="space-y-6">
+        <Section title="Hospital Profile" hint="Shown on the sign-in screen, the menu and every printed document.">
           <div className="grid gap-4 p-5 sm:grid-cols-2">
             <Field label="Hospital name"><input className={inputClass} value={h.name} onChange={(e) => setHospital("name", e.target.value)} /></Field>
             <Field label="Email"><input type="email" className={inputClass} value={h.email} onChange={(e) => setHospital("email", e.target.value)} /></Field>
@@ -181,7 +155,7 @@ export default function Settings() {
           </div>
         </Section>
 
-        <Section title="Billing Defaults" hint="Defaults for new invoices. Amounts are in Nigerian Naira (₦).">
+        <Section title="Billing Defaults" hint="Used on new invoices and printed bills. Amounts are in Nigerian Naira (₦).">
           <div className="grid gap-4 p-5 sm:grid-cols-2">
             <Field label="Invoice due after (days)"><input type="number" min={0} className={inputClass} value={Number.isNaN(form.invoiceDueDays) ? "" : form.invoiceDueDays} onChange={(e) => setNum("invoiceDueDays", e.target.value)} /></Field>
             <Field label="VAT (%)" hint="Use 0 if your services are VAT-exempt."><input type="number" min={0} max={100} step="0.1" className={inputClass} value={Number.isNaN(form.vatPercent) ? "" : form.vatPercent} onChange={(e) => setNum("vatPercent", e.target.value)} /></Field>
@@ -189,7 +163,7 @@ export default function Settings() {
           </div>
         </Section>
 
-        <Section title="Notifications">
+        <Section title="Notifications" hint="Saved, but the app does not send these alerts yet.">
           <div className="space-y-3 p-5">
             {notifyRows.map(([key, label]) => (
               <label key={key} className="flex items-center gap-3 text-sm text-slate-700">
@@ -208,9 +182,9 @@ export default function Settings() {
         <Section title="Security">
           <div className="grid gap-4 p-5 sm:grid-cols-2">
             <Field label="Sign out after inactivity (minutes)"><input type="number" min={5} className={inputClass} value={Number.isNaN(form.sessionTimeoutMins) ? "" : form.sessionTimeoutMins} onChange={(e) => setNum("sessionTimeoutMins", e.target.value)} /></Field>
-            <Field label="Minimum password length"><input type="number" min={6} className={inputClass} value={Number.isNaN(form.minPasswordLength) ? "" : form.minPasswordLength} onChange={(e) => setNum("minPasswordLength", e.target.value)} /></Field>
+            <Field label="Minimum password length"><input type="number" min={8} className={inputClass} value={Number.isNaN(form.minPasswordLength) ? "" : form.minPasswordLength} onChange={(e) => setNum("minPasswordLength", e.target.value)} /></Field>
           </div>
-          <p className="border-t border-slate-100 px-5 py-3 text-xs text-slate-400">These are stored now and enforced by the backend once it's connected.</p>
+          <p className="border-t border-slate-100 px-5 py-3 text-xs text-slate-400">Saved, but not applied yet: the server still uses its own sign-out time and password length.</p>
         </Section>
       </fieldset>
 
@@ -219,16 +193,14 @@ export default function Settings() {
       <div className="flex flex-wrap items-center gap-3">
         {canEdit && (
           <>
-            <button type="submit" disabled={!dirty} className="rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40">Save Changes</button>
+            <button type="submit" disabled={!dirty || busy} className="rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40">Save Changes</button>
             {dirty && <button type="button" onClick={discard} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50">Discard</button>}
             {dirty && <span className="rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-700">Unsaved changes</span>}
-            <button type="button" onClick={resetDefaults} className="ml-auto text-sm text-slate-500 hover:text-rose-600">Reset to defaults</button>
           </>
         )}
         {notice && <span role="status" className="text-sm text-emerald-600">{notice}</span>}
       </div>
     </form>
-    <BackupPanel />
     </div>
   );
 }

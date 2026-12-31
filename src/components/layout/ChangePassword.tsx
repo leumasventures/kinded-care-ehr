@@ -1,12 +1,13 @@
 import { useState, type FormEvent } from "react";
 import { Loader2, LogOut } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
-import { HOSPITAL } from "../../types/billing";
+import { useHospital } from "../../services/hospital";
 
 const inputClass = "w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500";
 
 /** Shown instead of the app for a new or reset account. Nothing else works until a personal password is chosen. */
 export default function ChangePassword() {
+  const hospital = useHospital();
   const { user, changePassword, logout } = useAuth();
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
@@ -32,7 +33,7 @@ export default function ChangePassword() {
     <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4 py-8">
       <div className="w-full max-w-sm">
         <div className="mb-6 text-center">
-          <h1 className="text-xl font-semibold text-slate-800">{HOSPITAL.name}</h1>
+          <h1 className="text-xl font-semibold text-slate-800">{hospital.name}</h1>
           <p className="mt-1 text-sm text-slate-500">Welcome, {user?.name}. Choose your own password to continue.</p>
         </div>
         <form onSubmit={submit} className="space-y-4 rounded-xl border border-slate-200 bg-white p-6">

@@ -1,4 +1,7 @@
-import { Navigate, Route, Routes } from "react-router-dom";
+import { useEffect } from "react";
+import { Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { useAuth } from "./context/AuthContext";
+import { refreshSettings } from "./services/hospital";
 import AppLayout from "./components/layout/AppLayout";
 import ProtectedRoute from "./components/layout/ProtectedRoute";
 
@@ -24,6 +27,16 @@ import Roles from "./pages/Roles";
 import AuditLog from "./pages/AuditLog";
 
 export default function App() {
+  const { user } = useAuth();
+  const { pathname } = useLocation();
+  const signedIn = !!user && !user.mustChangePassword;
+  useEffect(() => {
+    void refreshSettings(signedIn);
+    const again = () => void refreshSettings(signedIn);
+    window.addEventListener("focus", again);
+    return () => window.removeEventListener("focus", again);
+  }, [signedIn, pathname]);
+
   return (
     <Routes>
       <Route path="/login" element={<Login />} />

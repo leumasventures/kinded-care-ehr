@@ -2,7 +2,7 @@ import { createPortal } from "react-dom";
 import { Printer, X } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
 import { logAudit } from "../../services/audit";
-import { HOSPITAL, formatDate } from "../../types/billing";
+import { HOSPITAL, contactLine, formatDate } from "../../types/billing";
 import { daysBetween, type IssuedDoc } from "../../types/documents";
 import { fmtDateTime } from "../../types/records";
 import { ageLabel } from "../../types/patients";
@@ -82,7 +82,7 @@ export default function DocumentPrint({ doc, onClose }: { doc: IssuedDoc; onClos
         <header className="border-b-2 border-slate-800 pb-3 text-center">
           <h1 className="text-2xl font-bold">{HOSPITAL.name}</h1>
           <p className="text-xs text-slate-600">{HOSPITAL.address}</p>
-          <p className="text-xs text-slate-600">{HOSPITAL.phone} · {HOSPITAL.email}</p>
+          <p className="text-xs text-slate-600">{contactLine()}</p>
         </header>
 
         <div className="mt-5 flex items-start justify-between gap-4">

@@ -1,6 +1,6 @@
 import { createPortal } from "react-dom";
 import { Printer, X } from "lucide-react";
-import { HOSPITAL, formatNaira } from "../../types/billing";
+import { HOSPITAL, contactLine, formatNaira } from "../../types/billing";
 import { CATEGORIES, type PriceItem } from "../../types/pricing";
 
 const printCss = `
@@ -46,7 +46,7 @@ export default function PriceListPrint({ items, onClose }: PriceListPrintProps) 
           <h1 className="text-2xl font-bold">{HOSPITAL.name}</h1>
           <p className="text-sm text-slate-600">{HOSPITAL.address}</p>
           <p className="text-sm text-slate-600">
-            {HOSPITAL.phone} · {HOSPITAL.email}
+            {contactLine()}
           </p>
           <p className="mt-3 text-lg font-semibold tracking-wide">PRICE LIST</p>
           <p className="text-xs text-slate-500">As at {today} · All prices in Nigerian Naira (₦)</p>

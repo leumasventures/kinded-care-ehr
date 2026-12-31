@@ -1,7 +1,8 @@
+import { billingDefaults } from "../../services/hospital";
 import { createPortal } from "react-dom";
 import { Printer, X } from "lucide-react";
 import {
-  HOSPITAL,
+  HOSPITAL, contactLine,
   balanceOf,
   calcTotals,
   formatDate,
@@ -65,7 +66,7 @@ export default function InvoicePrint({ invoice, onClose }: InvoicePrintProps) {
             <h1 className="text-2xl font-bold">{HOSPITAL.name}</h1>
             <p className="mt-1 text-sm text-slate-600">{HOSPITAL.address}</p>
             <p className="text-sm text-slate-600">
-              {HOSPITAL.phone} · {HOSPITAL.email}
+              {contactLine()}
             </p>
           </div>
           <div className="text-right">
@@ -181,6 +182,8 @@ export default function InvoicePrint({ invoice, onClose }: InvoicePrintProps) {
             <p className="mt-1 text-slate-700">{invoice.notes}</p>
           </div>
         )}
+
+        {billingDefaults().invoiceFooter && <p className="mt-6 whitespace-pre-line text-sm text-slate-700">{billingDefaults().invoiceFooter}</p>}
 
         <div className="mt-14 grid grid-cols-2 gap-10 text-center text-xs text-slate-500">
           <div className="border-t border-slate-400 pt-1">Authorised signature</div>

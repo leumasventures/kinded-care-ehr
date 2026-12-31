@@ -42,7 +42,10 @@ export interface InvoiceInput {
   discount?: number;
   vatRate?: number;
   dueDate?: string;
+  date?: string;
   notes?: string;
+  /** Money received as the invoice is made; saved together with it. */
+  payment?: PaymentInput;
 }
 
 export interface PaymentInput {

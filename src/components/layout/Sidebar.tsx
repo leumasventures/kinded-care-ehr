@@ -20,6 +20,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
+import { useHospital } from "../../services/hospital";
 import type { Module } from "../../types/access";
 
 export interface NavItem {
@@ -58,6 +59,7 @@ interface SidebarProps {
 
 export default function Sidebar({ open, onClose }: SidebarProps) {
   const { user, can } = useAuth();
+  const hospital = useHospital();
 
   const visible = navItems.filter((item) => {
     if (item.adminOnly) return !!user?.isAdmin;
@@ -82,11 +84,11 @@ export default function Sidebar({ open, onClose }: SidebarProps) {
         }`}
       >
         <div className="flex h-16 items-center justify-between border-b border-slate-200 px-5">
-          <div className="flex items-center gap-2">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-sm font-bold text-white">
-              H
+          <div className="flex min-w-0 items-center gap-2">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-sm font-bold text-white">
+              {hospital.name.charAt(0).toUpperCase()}
             </div>
-            <span className="text-base font-semibold text-slate-800">Hospital MS</span>
+            <span className="truncate text-base font-semibold text-slate-800" title={hospital.name}>{hospital.name}</span>
           </div>
           <button
             onClick={onClose}

@@ -36,27 +36,11 @@ export interface Invoice {
 
 export type InvoiceStatus = "Paid" | "Partial" | "Unpaid" | "Overdue";
 
-// Edit these for your facility; they appear on the printout.
-export const HOSPITAL = {
-  name: "Your Hospital Name",
-  address: "Street address, City, State",
-  phone: "+234 000 000 0000",
-  email: "billing@hospital.com",
-};
-
+// The hospital profile printed on documents. Filled from the Settings page by services/hospital.ts; never edit it here.
+export const HOSPITAL = { name: "Hospital", address: "", phone: "", email: "" };
 export const HOSPITAL_DEFAULTS = { ...HOSPITAL };
-
-// The Settings page saves the hospital profile here; printouts read HOSPITAL, so they pick it up automatically.
-try {
-  const stored = null;
-  if (stored && typeof stored === "object") {
-    for (const k of ["name", "address", "phone", "email"] as const) {
-      if (typeof stored[k] === "string" && stored[k].trim()) HOSPITAL[k] = stored[k];
-    }
-  }
-} catch {
-  /* storage unavailable or corrupt: keep defaults */
-}
+/** "phone · email", leaving out whichever is blank. */
+export const contactLine = () => [HOSPITAL.phone, HOSPITAL.email].filter(Boolean).join(" · ");
 
 const nairaFormat = new Intl.NumberFormat("en-NG", {
   style: "currency",

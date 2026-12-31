@@ -13,7 +13,6 @@ import {
   calcTotals,
   formatDate,
   formatNaira,
-  nextInvoiceNumber,
   paidTotal,
   seedInvoices,
   statusOf,
@@ -159,14 +158,17 @@ export default function Billing() {
         items: inv.items.map(({ description, qty, unitPrice }) => ({ description, qty, unitPrice })),
         discount: inv.discount,
         vatRate: inv.vatRate,
+        date: inv.date,
         dueDate: inv.dueDate,
         notes: inv.notes,
+        payment: inv.payments[0] && { amount: inv.payments[0].amount, method: inv.payments[0].method, date: inv.payments[0].date, reference: inv.payments[0].reference },
       });
       setInvoices((prev) => [invoice as unknown as Invoice, ...prev]);
       setCreating(false);
       setViewingId(invoice.id);
+      return null;
     } catch (e) {
-      setLoadError(e instanceof ApiError ? e.message : "Could not save invoice.");
+      return e instanceof ApiError ? e.message : "Could not save invoice.";
     }
   };
 
@@ -177,7 +179,7 @@ export default function Billing() {
       setInvoices((prev) => prev.map((i) => (i.id === paying.id ? invoice as unknown as Invoice : i)));
       setPayingId(null);
     } catch (e) {
-      setLoadError(e instanceof ApiError ? e.message : "Could not record payment.");
+      window.alert(e instanceof ApiError ? e.message : "Could not record payment."); // the payment form stays open
     }
   };
 
@@ -194,6 +196,7 @@ export default function Billing() {
 
   return (
     <div className="space-y-6">
+      {loadError && <p role="alert" className="rounded-lg bg-rose-50 px-4 py-2 text-sm text-rose-700">{loadError}</p>}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {cards.map((c) => (
           <div key={c.label} className="rounded-xl border border-slate-200 bg-white p-5">
@@ -313,7 +316,7 @@ export default function Billing() {
       </div>
 
       {creating && (
-        <InvoiceForm number={nextInvoiceNumber(invoices)} onSave={addInvoice} onCancel={() => setCreating(false)} />
+        <InvoiceForm onSave={addInvoice} onCancel={() => setCreating(false)} />
       )}
       {paying && <PaymentModal invoice={paying} onSave={addPayment} onClose={() => setPayingId(null)} />}
       {viewing && <InvoicePrint invoice={viewing} onClose={() => setViewingId(null)} />}
