@@ -41,8 +41,8 @@ export default function ShiftForm({
   editing: RosterEntry | null;
   preset?: { staffId?: string; date?: string };
   canDelete: boolean;
-  onSave: (created: RosterEntry[], replaceId?: string) => void;
-  onDelete: (entry: RosterEntry) => void;
+  onSave: (created: RosterEntry[], replaceId?: string) => Promise<string | null>;
+  onDelete: (entry: RosterEntry) => Promise<string | null>;
   onClose: () => void;
 }) {
   const { user } = useAuth();
@@ -53,9 +53,11 @@ export default function ShiftForm({
   const [end, setEnd] = useState(editing?.date ?? preset?.date ?? todayISO());
   const [days, setDays] = useState<number[]>(preset?.date ? [dayIndex(preset.date)] : [0, 1, 2, 3, 4]);
   const [shift, setShift] = useState<ShiftId>(editing?.shift ?? "Morning");
-  const [unit, setUnit] = useState(editing?.unit ?? UNITS[0]);
+  const [unit, setUnit] = useState<string>(editing && editing.unit !== "—" ? editing.unit : UNITS[0]);
   const [note, setNote] = useState(editing?.note ?? "");
   const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const today = todayISO();
 
   const isLeave = shift === "Leave";
   const rangeDays = useMemo(() => {
@@ -96,6 +98,14 @@ export default function ShiftForm({
       return next;
     });
 
+  const run = async (action: () => Promise<string | null>) => {
+    setError("");
+    setBusy(true);
+    const failed = await action();
+    setBusy(false);
+    if (failed) setError(failed);
+  };
+
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!editing && picked.size === 0) return setError("Choose at least one staff member.");
@@ -103,6 +113,7 @@ export default function ShiftForm({
     if (!editing && (new Date(`${end}T00:00:00`).getTime() - new Date(`${start}T00:00:00`).getTime()) / 86_400_000 >= 62) return setError("Roster at most 9 weeks at a time.");
     if (!editing && days.length === 0) return setError("Choose at least one day of the week.");
     if (editing && !start) return setError("Choose a date.");
+    if (start < today) return setError("You can't roster a shift in the past.");
     if (plan.create === 0) return setError("Nothing to add: everyone chosen already has this shift on those days.");
     if (plan.warnings > 0) {
       const first = plan.warnTexts[0];
@@ -124,7 +135,7 @@ export default function ShiftForm({
         createdAt: editing?.createdAt ?? Date.now(),
       };
     });
-    onSave(made, editing?.id);
+    void run(() => onSave(made, editing?.id));
   };
 
   // When editing a single shift the date can be changed too; re-check clashes for the new date.
@@ -155,11 +166,11 @@ export default function ShiftForm({
         )}
 
         {editing ? (
-          <Field label="Date"><input type="date" className={inputClass} value={start} onChange={(e) => { setStart(e.target.value); setEnd(e.target.value); }} /></Field>
+          <Field label="Date"><input type="date" className={inputClass} value={start} min={today} onChange={(e) => { setStart(e.target.value); setEnd(e.target.value); }} /></Field>
         ) : (
           <>
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="From"><input type="date" className={inputClass} value={start} onChange={(e) => { setStart(e.target.value); if (end < e.target.value) setEnd(e.target.value); }} /></Field>
+              <Field label="From"><input type="date" className={inputClass} value={start} min={today} onChange={(e) => { setStart(e.target.value); if (end < e.target.value) setEnd(e.target.value); }} /></Field>
               <Field label="To"><input type="date" className={inputClass} value={end} min={start} onChange={(e) => setEnd(e.target.value)} /></Field>
             </div>
             <div>
@@ -207,12 +218,12 @@ export default function ShiftForm({
         <div className="flex items-center justify-between gap-3">
           <div>
             {editing && canDelete && (
-              <button type="button" onClick={() => onDelete(editing)} className="flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-rose-600 hover:bg-rose-50"><Trash2 size={14} /> Remove shift</button>
+              <button type="button" disabled={busy} onClick={() => void run(() => onDelete(editing))} className="flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-rose-600 hover:bg-rose-50"><Trash2 size={14} /> Remove shift</button>
             )}
           </div>
           <div className="flex gap-3">
             <button type="button" onClick={onClose} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50">Cancel</button>
-            <button type="submit" className="rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700">{editing ? "Save" : "Assign"}</button>
+            <button type="submit" disabled={busy} className="disabled:opacity-60 rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700">{busy ? "Saving…" : editing ? "Save" : "Assign"}</button>
           </div>
         </div>
       </form>

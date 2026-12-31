@@ -5,6 +5,7 @@ export interface RosterEntry {
   staffId: string;
   staff: string;
   roleId?: string;
+  role?: string;
   date: string;
   shift: string;
   department?: string | null;
@@ -17,13 +18,6 @@ export interface RosterInput {
   shift: string;
   department?: string;
   notes?: string;
-}
-
-export interface AssignInput {
-  staffIds: string[];
-  dates: string[];
-  shift: string;
-  department?: string;
 }
 
 export interface RosterFilters {
@@ -46,21 +40,14 @@ function qs(f: RosterFilters) {
 }
 
 export const dutyRosterApi = {
-  list: async (f: RosterFilters = {}) =>
-    (await api.get<{ entries: RosterEntry[] } | { roster: RosterEntry[] }>(`/duty-roster${qs(f)}`).then((r) =>
-      "entries" in r ? r.entries : (r as { roster: RosterEntry[] }).roster
-    )),
-  mine: async () =>
-    (await api.get<{ entries: RosterEntry[] } | { roster: RosterEntry[] }>("/duty-roster/mine").then((r) =>
-      "entries" in r ? r.entries : (r as { roster: RosterEntry[] }).roster
-    )),
-  onDuty: async (date?: string) => {
-    const q = date ? `?date=${date}` : "";
-    return api.get<{ shifts: { shift: string; staff: RosterEntry[] }[] } | { onDuty: unknown }>(`/duty-roster/on-duty${q}`);
-  },
-  create: (data: RosterInput) => api.post<{ entry: RosterEntry }>("/duty-roster", data),
-  assign: (data: AssignInput) => api.post<{ created: number }>("/duty-roster/assign", data),
-  update: (id: string, data: Partial<RosterInput>) =>
-    api.put<{ entry: RosterEntry }>(`/duty-roster/${id}`, data),
+  /** The whole roster. Needs Roster view. */
+  list: (f: RosterFilters = {}) => api.get<{ entries: RosterEntry[] }>(`/duty-roster${qs(f)}`).then((r) => r.entries),
+  /** Your own shifts. Open to everyone. */
+  mine: (f: Pick<RosterFilters, "from" | "to"> = {}) => api.get<{ entries: RosterEntry[] }>(`/duty-roster/mine${qs(f)}`).then((r) => r.entries),
+  /** Who is rostered on one date. Open to everyone. */
+  onDuty: (date: string) => api.get<{ shifts: { shift: string; staff: RosterEntry[] }[] }>(`/duty-roster/on-duty?date=${date}`).then((r) => r.shifts.flatMap((s) => s.staff)),
+  /** Saves all the shifts or none of them. */
+  assign: (entries: RosterInput[]) => api.post<{ created: number; skipped: number }>("/duty-roster/assign", { entries }),
+  update: (id: string, data: Partial<RosterInput>) => api.put<{ entry: RosterEntry }>(`/duty-roster/${id}`, data),
   remove: (id: string) => api.del<{ ok: boolean }>(`/duty-roster/${id}`),
 };

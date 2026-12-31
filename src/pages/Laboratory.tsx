@@ -1,47 +1,33 @@
 import DoctorSelect from "../components/DoctorSelect";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { FileText, FlaskConical, Pencil, Plus, Search, X } from "lucide-react";
-import { laboratoryApi } from "../services/laboratory";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { Check, FileText, FlaskConical, Plus, Search, X } from "lucide-react";
+import { laboratoryApi, type LabOrderInput, type LabResultRow } from "../services/laboratory";
 import { ApiError } from "../services/api";
 import { useAuth } from "../context/AuthContext";
 import Modal from "../components/billing/Modal";
 import PatientPicker from "../components/patients/PatientPicker";
 import type { Patient } from "../types/patients";
 import LabReportPrint from "../components/lab/LabReportPrint";
-import { formatDate, formatNaira, todayISO } from "../types/billing";
-import { loadPriceList } from "../types/pricing";
-import {
-  FLAGS,
-  LAB_STATUSES,
-  nextLabId,
-  orderTotal,
-  seedLabOrders,
-  type Flag,
-  type LabOrder,
-  type LabStatus,
-  type LabTest,
-  type Priority,
-} from "../types/laboratory";
+import { formatDate, formatNaira } from "../types/billing";
+import { FLAGS, LAB_STATUSES, STATUS_LABEL, type Flag, type LabOrder, type LabStatus, type LabTest, type Priority } from "../types/laboratory";
 
 const statusStyle: Record<LabStatus, string> = {
-  Pending: "bg-slate-100 text-slate-600",
-  "Sample collected": "bg-violet-50 text-violet-700",
-  Processing: "bg-amber-50 text-amber-700",
-  Ready: "bg-emerald-50 text-emerald-700",
+  Ordered: "bg-slate-100 text-slate-600",
+  Collected: "bg-violet-50 text-violet-700",
+  Resulted: "bg-emerald-50 text-emerald-700",
   Cancelled: "bg-rose-50 text-rose-700",
 };
 
-const statusWeight: Record<LabStatus, number> = { Pending: 0, "Sample collected": 1, Processing: 2, Ready: 3, Cancelled: 4 };
+const statusWeight: Record<LabStatus, number> = { Ordered: 0, Collected: 1, Resulted: 2, Cancelled: 3 };
+const priorityWeight: Record<Priority, number> = { Stat: 0, Urgent: 1, Routine: 2 };
 
-const nextStep: Partial<Record<LabStatus, { label: string; to: LabStatus }>> = {
-  Pending: { label: "Collect sample", to: "Sample collected" },
-  "Sample collected": { label: "Start", to: "Processing" },
-};
+const problem = (e: unknown, fallback: string) => (e instanceof ApiError ? e.message : fallback);
 
 const inputClass =
   "w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500";
 
-function NewOrderForm({ orders, onSave, onClose }: { orders: LabOrder[]; onSave: (o: LabOrder) => void | Promise<void>; onClose: () => void }) {
+// onSave returns an error message to show, or null when it worked.
+function NewOrderForm({ onSave, onClose }: { onSave: (o: LabOrderInput) => Promise<string | null>; onClose: () => void }) {
   const [catalog, setCatalog] = useState<{ id: string; name: string; price: number }[]>([]);
   const [catalogError, setCatalogError] = useState("");
   useEffect(() => {
@@ -65,6 +51,7 @@ function NewOrderForm({ orders, onSave, onClose }: { orders: LabOrder[]; onSave:
   const [filter, setFilter] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
   const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
 
   const visible = catalog.filter((p) => p.name.toLowerCase().includes(filter.trim().toLowerCase()));
   const chosen = catalog.filter((p) => selected.includes(p.id));
@@ -72,22 +59,17 @@ function NewOrderForm({ orders, onSave, onClose }: { orders: LabOrder[]; onSave:
 
   const toggle = (id: string) => setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
 
-  const submit = (e: FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     if (!patient) return setError("Choose a registered patient. New patients must be registered first.");
     if (chosen.length === 0) return setError("Select at least one test.");
     if (!requestedBy) return setError("Choose the doctor who requested the tests.");
-        onSave({
-      id: nextLabId(orders),
-      patientId: patient.id,
-      patient: patient.name,
-      requestedBy,
-      date: todayISO(),
-      priority,
-      status: "Pending",
-      clinicalNote: note.trim() || undefined,
-      tests: chosen.map((p) => ({ id: p.id, name: p.name, price: p.price })),
-    });
+    setBusy(true);
+    setError("");
+    const failed = await onSave({ patientId: patient.id, requestedBy, priority, clinicalNotes: note.trim() || undefined, testIds: chosen.map((p) => p.id) });
+    setBusy(false);
+    if (failed) setError(failed);
   };
 
   return (
@@ -106,6 +88,7 @@ function NewOrderForm({ orders, onSave, onClose }: { orders: LabOrder[]; onSave:
             <select className={inputClass} value={priority} onChange={(e) => setPriority(e.target.value as Priority)}>
               <option>Routine</option>
               <option>Urgent</option>
+              <option>Stat</option>
             </select>
           </label>
         </div>
@@ -138,7 +121,7 @@ function NewOrderForm({ orders, onSave, onClose }: { orders: LabOrder[]; onSave:
         </div>
 
         <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-600">
-          Total: <span className="font-semibold text-slate-800">{formatNaira(total)}</span> (prices from the Price List; add to the patient's invoice in Billing)
+          Total: <span className="font-semibold text-slate-800">{formatNaira(total)}</span> (added to the patient's invoice when you create the order)
         </p>
         {catalogError && <p className="text-sm text-amber-700">{catalogError}</p>}
         {error && <p className="text-sm text-rose-600">{error}</p>}
@@ -146,8 +129,8 @@ function NewOrderForm({ orders, onSave, onClose }: { orders: LabOrder[]; onSave:
           <button type="button" onClick={onClose} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50">
             Cancel
           </button>
-          <button type="submit" className="rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700">
-            Create Order
+          <button type="submit" disabled={busy} className="disabled:opacity-60 rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700">
+            {busy ? "Saving…" : "Create Order"}
           </button>
         </div>
       </form>
@@ -155,16 +138,23 @@ function NewOrderForm({ orders, onSave, onClose }: { orders: LabOrder[]; onSave:
   );
 }
 
-function ResultsForm({ order, onSave, onClose }: { order: LabOrder; onSave: (tests: LabTest[]) => void; onClose: () => void }) {
+function ResultsForm({ order, onSave, onClose }: { order: LabOrder; onSave: (rows: LabResultRow[]) => Promise<string | null>; onClose: () => void }) {
   const [tests, setTests] = useState<LabTest[]>(order.tests.map((t) => ({ ...t, flag: t.flag ?? "Normal" })));
   const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
 
-  const update = (id: string, patch: Partial<LabTest>) => setTests((prev) => prev.map((t) => (t.id === id ? { ...t, ...patch } : t)));
+  const update = (id: number, patch: Partial<LabTest>) => setTests((prev) => prev.map((t) => (t.id === id ? { ...t, ...patch } : t)));
 
-  const submit = (e: FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     if (tests.some((t) => !t.result?.trim())) return setError("Enter a result for every test.");
-    onSave(tests.map((t) => ({ ...t, result: t.result!.trim(), unit: t.unit?.trim() || undefined, range: t.range?.trim() || undefined })));
+    if (!window.confirm("Save these results to the patient's chart? They can't be edited afterwards.")) return;
+    setBusy(true);
+    setError("");
+    const failed = await onSave(tests.map((t) => ({ testId: t.id, value: t.result!.trim(), unit: t.unit?.trim() || undefined, referenceRange: t.referenceRange?.trim() || undefined, flag: t.flag ?? "Normal" })));
+    setBusy(false);
+    if (failed) setError(failed);
   };
 
   return (
@@ -176,8 +166,8 @@ function ResultsForm({ order, onSave, onClose }: { order: LabOrder; onSave: (tes
             <div className="grid gap-3 sm:grid-cols-12">
               <input className={`${inputClass} sm:col-span-5`} placeholder="Result" value={t.result ?? ""} onChange={(e) => update(t.id, { result: e.target.value })} aria-label={`${t.name} result`} />
               <input className={`${inputClass} sm:col-span-2`} placeholder="Unit" value={t.unit ?? ""} onChange={(e) => update(t.id, { unit: e.target.value })} aria-label={`${t.name} unit`} />
-              <input className={`${inputClass} sm:col-span-3`} placeholder="Reference range" value={t.range ?? ""} onChange={(e) => update(t.id, { range: e.target.value })} aria-label={`${t.name} reference range`} />
-              <select className={`${inputClass} sm:col-span-2`} value={t.flag} onChange={(e) => update(t.id, { flag: e.target.value as Flag })} aria-label={`${t.name} flag`}>
+              <input className={`${inputClass} sm:col-span-3`} placeholder="Reference range" value={t.referenceRange ?? ""} onChange={(e) => update(t.id, { referenceRange: e.target.value })} aria-label={`${t.name} reference range`} />
+              <select className={`${inputClass} sm:col-span-2`} value={t.flag ?? "Normal"} onChange={(e) => update(t.id, { flag: e.target.value as Flag })} aria-label={`${t.name} flag`}>
                 {FLAGS.map((f) => (
                   <option key={f}>{f}</option>
                 ))}
@@ -191,8 +181,8 @@ function ResultsForm({ order, onSave, onClose }: { order: LabOrder; onSave: (tes
           <button type="button" onClick={onClose} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50">
             Cancel
           </button>
-          <button type="submit" className="rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700">
-            Save &amp; mark Ready
+          <button type="submit" disabled={busy} className="disabled:opacity-60 rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700">
+            {busy ? "Saving…" : "Save results"}
           </button>
         </div>
       </form>
@@ -200,26 +190,36 @@ function ResultsForm({ order, onSave, onClose }: { order: LabOrder; onSave: (tes
   );
 }
 
-type ModalState = { type: "new" } | { type: "results"; id: string } | { type: "report"; id: string } | null;
+type ModalState = { type: "new" } | { type: "results" | "report"; order: LabOrder } | null;
 
 export default function Laboratory() {
-  const { can, user } = useAuth();
+  const { can } = useAuth();
   const [note, setNote] = useState("");
   const [orders, setOrders] = useState<LabOrder[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
-  useEffect(() => {
-    (async () => {
-      try {
-        setOrders((await laboratoryApi.list({ limit: 500 })) as unknown as LabOrder[]);
-      } catch (e) {
-        setLoadError(e instanceof ApiError ? e.message : "Could not load lab orders.");
-      } finally { setLoading(false); }
-    })();
-  }, []);
   const [filter, setFilter] = useState<"All" | LabStatus>("All");
   const [query, setQuery] = useState("");
   const [modal, setModal] = useState<ModalState>(null);
+
+  const reload = useCallback(async () => {
+    try {
+      setOrders(await laboratoryApi.list({ limit: 500 }));
+      setLoadError("");
+    } catch (e) {
+      setLoadError(problem(e, "Could not load lab orders."));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+
+  const say = (m: string) => {
+    setNote(m);
+    window.setTimeout(() => setNote(""), 6000);
+  };
 
   const counts = useMemo(() => {
     const m = new Map<LabStatus, number>();
@@ -227,7 +227,8 @@ export default function Laboratory() {
     return m;
   }, [orders]);
 
-  const urgentOpen = orders.filter((o) => o.priority === "Urgent" && o.status !== "Ready" && o.status !== "Cancelled").length;
+  const isOpen = (o: LabOrder) => o.status === "Ordered" || o.status === "Collected";
+  const urgentOpen = orders.filter((o) => o.priority !== "Routine" && isOpen(o)).length;
 
   const rows = orders
     .filter((o) => filter === "All" || o.status === filter)
@@ -235,76 +236,80 @@ export default function Laboratory() {
       const q = query.trim().toLowerCase();
       return !q || o.patient.toLowerCase().includes(q) || o.id.toLowerCase().includes(q) || o.tests.some((t) => t.name.toLowerCase().includes(q));
     })
-    .sort(
-      (a, b) =>
-        statusWeight[a.status] - statusWeight[b.status] ||
-        Number(b.priority === "Urgent") - Number(a.priority === "Urgent") ||
-        String(b.date ?? "").localeCompare(String(a.date ?? "")) ||
-        String(b.id ?? "").localeCompare(String(a.id ?? ""))
-    );
+    .sort((a, b) => statusWeight[a.status] - statusWeight[b.status] || priorityWeight[a.priority] - priorityWeight[b.priority] || b.orderedAt.localeCompare(a.orderedAt));
 
-  const target = modal && modal.type !== "new" ? orders.find((o) => o.id === modal.id) : undefined;
-
-  const setStatus = async (id: string, status: LabStatus) => {
+  // Runs one change on the server, then re-reads the list so it shows what was saved.
+  const act = async (action: () => Promise<string>) => {
     try {
-      let order;
-      if (status === "Sample collected") order = (await laboratoryApi.collect(id)).order;
-      else if (status === "Cancelled") order = (await laboratoryApi.cancel(id, "Cancelled by lab")).order;
-      else {
-        // Intermediate UI statuses: optimistically update; collect/results/review are the API steps
-        setOrders((prev) => prev.map((o) => (o.id === id ? { ...o, status } : o)));
-        return;
-      }
-      setOrders((prev) => prev.map((o) => (o.id === id ? ({ ...o, ...order, status: order.status as LabStatus } as LabOrder) : o)));
+      say(await action());
     } catch (e) {
-      say(e instanceof ApiError ? e.message : "Could not update order.");
+      say(problem(e, "Could not update the order."));
     }
+    await reload();
   };
 
-  const cancel = async (o: LabOrder) => {
+  const collect = (o: LabOrder) =>
+    act(async () => {
+      await laboratoryApi.collect(o.id);
+      return `Sample collected for ${o.id}.`;
+    });
+
+  const review = (o: LabOrder) =>
+    act(async () => {
+      await laboratoryApi.review(o.id);
+      return `${o.id} marked as reviewed.`;
+    });
+
+  const cancel = (o: LabOrder) => {
     if (!window.confirm(`Cancel lab order ${o.id} for ${o.patient}? Its charge will be taken off the invoice.`)) return;
-    try {
+    void act(async () => {
       // The server takes the charge off the invoice in the same step as the cancellation.
-      const res = (await laboratoryApi.cancel(o.id, "Cancelled by lab")) as unknown as {
-        charges?: { removed: number; amount: number; blocked: number; invoiceId?: string };
-      };
-      setOrders((prev) => prev.map((x) => (x.id === o.id ? { ...x, status: "Cancelled" as LabStatus } : x)));
-      const r = res.charges ?? { removed: 0, amount: 0, blocked: 0, invoiceId: undefined };
-      if (r.removed > 0) say(`Order cancelled. ${formatNaira(r.amount)} taken off invoice ${r.invoiceId}.`);
-      else if (r.blocked > 0) say(`Order cancelled, but invoice ${r.invoiceId} is already paid. Adjust it in Billing.`);
-      else say("Order cancelled.");
-    } catch (e) {
-      say(e instanceof ApiError ? e.message : "Could not cancel order.");
-    }
+      const res = (await laboratoryApi.cancel(o.id, "Cancelled by lab")) as unknown as { charges?: { removed: number; amount: number; blocked: number } };
+      if (res.charges?.removed) return `Order cancelled. ${formatNaira(res.charges.amount)} taken off the bill.`;
+      if (res.charges?.blocked) return "Order cancelled, but the bill is already paid. Adjust it in Billing.";
+      return "Order cancelled.";
+    });
   };
 
-  const say = (m: string) => {
-    setNote(m);
-    window.setTimeout(() => setNote(""), 4500);
-  };
-
-  const saveResults = async (tests: LabTest[]) => {
-    if (!target) return;
+  // The list carries test names only, so the full order is fetched before showing results.
+  const openOrder = async (type: "results" | "report", id: string) => {
     try {
-      const payload = tests.map((t, i) => ({
-        testId: Number(t.id) || i + 1,
-        value: t.result || "",
-        unit: t.unit,
-        referenceRange: (t as { range?: string }).range,
-        flag: (t.flag as string) || "Normal",
-      }));
-      const { order } = await laboratoryApi.results(target.id, payload);
-      const done: LabOrder = { ...target, ...order, tests, status: "Ready", reportedOn: todayISO() } as LabOrder;
-      setOrders((prev) => prev.map((o) => (o.id === target.id ? done : o)));
-      say(`Results saved and posted to ${target.patient}'s chart.`);
-      setModal(null);
+      setModal({ type, order: await laboratoryApi.get(id) });
     } catch (e) {
-      say(e instanceof ApiError ? e.message : "Could not save results.");
+      say(problem(e, "Could not open the order."));
     }
+  };
+
+  const create = async (input: LabOrderInput) => {
+    let charged: { invoiceId: string; amount: number } | null | undefined;
+    try {
+      charged = (await laboratoryApi.create(input)).charged as typeof charged;
+    } catch (e) {
+      return problem(e, "Could not create the lab order.");
+    }
+    setModal(null);
+    say(charged ? `${formatNaira(charged.amount)} charged to invoice ${charged.invoiceId}.` : "Order saved. No charge was added (check the test prices in the Price List).");
+    await reload();
+    return null;
+  };
+
+  const saveResults = async (order: LabOrder, results: LabResultRow[]) => {
+    let critical: boolean | undefined;
+    try {
+      critical = (await laboratoryApi.results(order.id, results)).critical;
+    } catch (e) {
+      return problem(e, "Could not save the results.");
+    }
+    setModal(null);
+    say(critical ? `CRITICAL result saved for ${order.patient}. Call the requesting doctor now.` : `Results saved and posted to ${order.patient}'s chart.`);
+    await reload();
+    return null;
   };
 
   return (
     <div className="space-y-4">
+      {loading && <p className="text-sm text-slate-500">Loading lab orders…</p>}
+      {loadError && <p role="alert" className="rounded-lg bg-rose-50 px-4 py-2 text-sm text-rose-700">{loadError}</p>}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap gap-2">
           {(["All", ...LAB_STATUSES] as const).map((s) => (
@@ -315,7 +320,7 @@ export default function Laboratory() {
                 filter === s ? "bg-blue-600 text-white" : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50"
               }`}
             >
-              {s} ({s === "All" ? orders.length : counts.get(s) ?? 0})
+              {s === "All" ? s : STATUS_LABEL[s]} ({s === "All" ? orders.length : counts.get(s) ?? 0})
             </button>
           ))}
         </div>
@@ -357,58 +362,52 @@ export default function Laboratory() {
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {rows.map((o) => {
-              const step = nextStep[o.status];
-              const open = o.status !== "Ready" && o.status !== "Cancelled";
-              return (
-                <tr key={o.id} className="hover:bg-slate-50">
-                  <td className="px-5 py-3 font-medium text-blue-600">
-                    {o.id}
-                    {o.priority === "Urgent" && <span className="ml-2 rounded bg-rose-50 px-1.5 py-0.5 text-xs font-medium text-rose-700">Urgent</span>}
-                  </td>
-                  <td className="px-5 py-3 text-slate-800">{o.patient}</td>
-                  <td className="px-5 py-3 text-slate-600">
-                    {o.tests[0].name}
-                    {o.tests.length > 1 && <span className="ml-1 text-xs text-slate-400" title={o.tests.map((t) => t.name).join(", ")}>+{o.tests.length - 1} more</span>}
-                  </td>
-                  <td className="px-5 py-3 text-slate-600">{o.requestedBy}</td>
-                  <td className="px-5 py-3 text-slate-600">{formatDate(o.date)}</td>
-                  <td className="px-5 py-3 text-right text-slate-600">{formatNaira(orderTotal(o))}</td>
-                  <td className="px-5 py-3">
-                    <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${statusStyle[o.status]}`}>{o.status}</span>
-                  </td>
-                  <td className="px-5 py-3">
-                    <div className="flex items-center justify-end gap-1">
-                      {can("Laboratory", "edit") && step && (
-                        <button onClick={() => setStatus(o.id, step.to)} className="rounded-md bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100">
-                          {step.label}
-                        </button>
-                      )}
-                      {can("Laboratory", "edit") && o.status === "Processing" && (
-                        <button onClick={() => setModal({ type: "results", id: o.id })} className="rounded-md bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-100">
-                          Enter results
-                        </button>
-                      )}
-                      {o.status === "Ready" && (
-                        <button onClick={() => setModal({ type: "report", id: o.id })} title="View / print report" aria-label={`View report for ${o.id}`} className="rounded-md p-1.5 text-slate-500 hover:bg-blue-50 hover:text-blue-600">
-                          <FileText size={16} />
-                        </button>
-                      )}
-                      {can("Laboratory", "edit") && o.status === "Ready" && (
-                        <button onClick={() => setModal({ type: "results", id: o.id })} title="Edit results" aria-label={`Edit results for ${o.id}`} className="rounded-md p-1.5 text-slate-500 hover:bg-amber-50 hover:text-amber-600">
-                          <Pencil size={15} />
-                        </button>
-                      )}
-                      {can("Laboratory", "edit") && open && (
-                        <button onClick={() => cancel(o)} title="Cancel order" aria-label={`Cancel ${o.id}`} className="rounded-md p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600">
-                          <X size={15} />
-                        </button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              );
-            })}
+            {rows.map((o) => (
+              <tr key={o.id} className="hover:bg-slate-50">
+                <td className="px-5 py-3 font-medium text-blue-600">
+                  {o.id}
+                  {o.priority !== "Routine" && <span className="ml-2 rounded bg-rose-50 px-1.5 py-0.5 text-xs font-medium text-rose-700">{o.priority}</span>}
+                </td>
+                <td className="px-5 py-3 text-slate-800">{o.patient}</td>
+                <td className="px-5 py-3 text-slate-600">
+                  {o.tests[0]?.name}
+                  {o.tests.length > 1 && <span className="ml-1 text-xs text-slate-400" title={o.tests.map((t) => t.name).join(", ")}>+{o.tests.length - 1} more</span>}
+                </td>
+                <td className="px-5 py-3 text-slate-600">{o.requestedBy ?? "—"}</td>
+                <td className="px-5 py-3 text-slate-600">{formatDate(o.orderedAt.slice(0, 10))}</td>
+                <td className="px-5 py-3 text-right text-slate-600">{o.charged ? formatNaira(o.charged) : "—"}</td>
+                <td className="px-5 py-3">
+                  <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${statusStyle[o.status]}`}>{STATUS_LABEL[o.status]}</span>
+                  {o.critical && <span className="ml-1 rounded bg-rose-600 px-1.5 py-0.5 text-xs font-medium text-white">Critical</span>}
+                  {o.status === "Resulted" && o.reviewedAt && <span className="ml-1 text-xs text-slate-400">reviewed</span>}
+                </td>
+                <td className="px-5 py-3">
+                  <div className="flex items-center justify-end gap-1">
+                    {can("Laboratory", "edit") && o.status === "Ordered" && (
+                      <button onClick={() => void collect(o)} className="rounded-md bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100">Collect sample</button>
+                    )}
+                    {can("Laboratory", "edit") && o.status === "Collected" && (
+                      <button onClick={() => void openOrder("results", o.id)} className="rounded-md bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-100">Enter results</button>
+                    )}
+                    {o.status === "Resulted" && (
+                      <button onClick={() => void openOrder("report", o.id)} title="View / print report" aria-label={`View report for ${o.id}`} className="rounded-md p-1.5 text-slate-500 hover:bg-blue-50 hover:text-blue-600">
+                        <FileText size={16} />
+                      </button>
+                    )}
+                    {can("Laboratory", "edit") && o.status === "Resulted" && !o.reviewedAt && (
+                      <button onClick={() => void review(o)} title="Mark as reviewed by a doctor" aria-label={`Mark ${o.id} reviewed`} className="rounded-md p-1.5 text-slate-500 hover:bg-emerald-50 hover:text-emerald-600">
+                        <Check size={16} />
+                      </button>
+                    )}
+                    {can("Laboratory", "edit") && isOpen(o) && (
+                      <button onClick={() => cancel(o)} title="Cancel order" aria-label={`Cancel ${o.id}`} className="rounded-md p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600">
+                        <X size={15} />
+                      </button>
+                    )}
+                  </div>
+                </td>
+              </tr>
+            ))}
             {rows.length === 0 && (
               <tr>
                 <td colSpan={8} className="px-5 py-8 text-center text-slate-400">
@@ -420,36 +419,11 @@ export default function Laboratory() {
         </table>
       </div>
       {note && <p role="status" className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-lg bg-slate-800 px-4 py-2 text-sm text-white shadow-lg">{note}</p>}
-      <p className="text-xs text-slate-400">Pending → Collect sample → Start → Enter results → Ready. Urgent orders sort to the top of each stage.</p>
+      <p className="text-xs text-slate-400">Collect sample → Enter results → Results ready. Stat and urgent orders sort to the top of each stage.</p>
 
-      {modal?.type === "new" && (
-        <NewOrderForm
-          orders={orders}
-          onSave={async (o) => {
-            try {
-              const priority = o.priority === "Urgent" ? "Urgent" : "Routine";
-              const created = await laboratoryApi.create({
-                patientId: o.patientId,
-                priority,
-                clinicalNotes: o.clinicalNote,
-                testIds: o.tests.map((t) => String(t.id)),
-              });
-              const { order } = created;
-              // The server puts the tests on the patient's invoice in the same step as the order.
-              const charged = (created as unknown as { charged?: { invoiceId: string; amount: number } | null }).charged;
-              const saved = { ...o, ...order, id: order.id, patient: o.patient } as LabOrder;
-              setOrders((prev) => [saved, ...prev]);
-              say(charged ? `${formatNaira(charged.amount)} charged to invoice ${charged.invoiceId}.` : "Order saved. No charge was added (check the test prices in the Price List).");
-              setModal(null);
-            } catch (e) {
-              say(e instanceof ApiError ? e.message : "Could not create lab order.");
-            }
-          }}
-          onClose={() => setModal(null)}
-        />
-      )}
-      {modal?.type === "results" && target && <ResultsForm order={target} onSave={saveResults} onClose={() => setModal(null)} />}
-      {modal?.type === "report" && target && <LabReportPrint order={target} onClose={() => setModal(null)} />}
+      {modal?.type === "new" && <NewOrderForm onSave={create} onClose={() => setModal(null)} />}
+      {modal?.type === "results" && <ResultsForm order={modal.order} onSave={(r) => saveResults(modal.order, r)} onClose={() => setModal(null)} />}
+      {modal?.type === "report" && <LabReportPrint order={modal.order} onClose={() => setModal(null)} />}
     </div>
   );
 }

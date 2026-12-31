@@ -1,39 +1,5 @@
 import { api } from "./api";
-
-export interface LabTest {
-  id?: string;
-  code?: string;
-  name: string;
-  result?: string | null;
-  unit?: string | null;
-  referenceRange?: string | null;
-  range?: string | null;
-  flag?: string | null;
-  price?: number;
-}
-
-export interface LabOrder {
-  id: string;
-  number?: string;
-  patientId: string;
-  patient?: string;
-  patientName?: string;
-  status: string;
-  priority: string;
-  tests: LabTest[];
-  orderedBy?: string;
-  orderedAt?: string;
-  date?: string;
-  requestedBy?: string;
-  clinicalNote?: string;
-  clinicalNotes?: string;
-  collectedAt?: string | null;
-  resultedAt?: string | null;
-  reviewedAt?: string | null;
-  critical?: boolean;
-  notes?: string | null;
-  reportedOn?: string;
-}
+import type { LabOrder } from "../types/laboratory";
 
 export interface LabCatalogItem {
   id: string;
@@ -48,10 +14,12 @@ export interface LabOrderInput {
   priority?: string;
   clinicalNotes?: string;
   testIds: string[];
+  appointmentId?: string;
+  requestedBy?: string;
 }
 
 export interface LabResultRow {
-  testId: number | string;
+  testId: number;
   value: string;
   unit?: string;
   referenceRange?: string;
@@ -83,6 +51,8 @@ export const laboratoryApi = {
   list: async (f: LabFilters = {}) =>
     (await api.get<{ orders: LabOrder[] }>(`/laboratory${qs(f)}`)).orders ?? [],
   tests: async () => (await api.get<{ tests: LabCatalogItem[] }>("/laboratory/tests")).tests ?? [],
+  /** Per appointment: orders still being worked on, with results, and with a critical result nobody has reviewed. */
+  visits: async () => (await api.get<{ visits: { appointmentId: string; open: number; ready: number; critical: number }[] }>("/laboratory/visits")).visits,
   get: async (id: string) => (await api.get<{ order: LabOrder }>(`/laboratory/${id}`)).order,
   create: (data: LabOrderInput) => api.post<{ order: LabOrder; charged?: unknown }>("/laboratory", data),
   collect: (id: string) => api.post<{ order: LabOrder }>(`/laboratory/${id}/collect`, {}),

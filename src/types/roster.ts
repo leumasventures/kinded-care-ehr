@@ -1,4 +1,4 @@
-import { addDaysISO, todayISO } from "./billing";
+import { addDaysISO } from "./billing";
 
 export const SHIFT_TYPES = [
   { id: "Morning", start: "08:00", end: "14:00", chip: "bg-amber-50 text-amber-800 ring-amber-200" },
@@ -113,20 +113,4 @@ export function toIcs(entries: RosterEntry[], title: string) {
   });
   lines.push("END:VCALENDAR");
   return lines.join("\r\n");
-}
-
-// ---------- Mock store (browser localStorage) ----------
-// TODO: replace with services/ calls (GET/POST/PUT/DELETE /roster) once the backend is ready.
-const KEY = "hms_roster";
-
-function seed(): RosterEntry[] {
-  return [];
-}
-
-export function loadRoster(): any[] {
-  return []; // use dutyRosterApi
-}
-
-export function saveRoster(_list: any[]): void {
-  /* database only */
 }

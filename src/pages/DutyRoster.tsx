@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CalendarPlus, ChevronLeft, ChevronRight, Copy, Plus, Printer } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
-import { diffById, logAudit } from "../services/audit";
+import { logAudit } from "../services/audit";
 import { addDaysISO, todayISO } from "../types/billing";
 import { api } from "../services/api";
 import {
@@ -23,7 +23,7 @@ import {
 } from "../types/roster";
 import ShiftForm, { type StaffMember } from "../components/roster/ShiftForm";
 import RosterPrint from "../components/roster/RosterPrint";
-import { dutyRosterApi } from "../services/dutyRoster";
+import { dutyRosterApi, type RosterEntry as SavedShift, type RosterInput } from "../services/dutyRoster";
 import { ApiError } from "../services/api";
 
 type Tab = "today" | "week" | "mine";
@@ -34,6 +34,13 @@ const TABS: { id: Tab; label: string }[] = [
 ];
 
 const selectClass = "rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500";
+
+const toEntry = (r: SavedShift): RosterEntry => ({
+  id: r.id, staffId: r.staffId, staffName: r.staff, staffRole: r.role ?? "", date: r.date,
+  shift: r.shift as ShiftId, unit: r.department ?? "—", note: r.notes ?? "", createdBy: "", createdAt: 0,
+});
+const toInput = (e: RosterEntry): RosterInput => ({ staffId: e.staffId, date: e.date, shift: e.shift, department: e.unit === "—" ? "" : e.unit, notes: e.note });
+const problem = (e: unknown) => (e instanceof ApiError ? e.message : "Could not save to the database. Check your connection and try again.");
 
 function Chip({ entry, onClick, compact = false }: { entry: RosterEntry; onClick?: () => void; compact?: boolean }) {
   const s = shiftOf(entry.shift);
@@ -54,23 +61,10 @@ function Chip({ entry, onClick, compact = false }: { entry: RosterEntry; onClick
 
 export default function DutyRoster() {
   const { user, can } = useAuth();
+  const canView = can("Roster", "view");
   const [entries, setEntries] = useState<RosterEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
-  useEffect(() => {
-    (async () => {
-      try {
-        const list = await dutyRosterApi.list({ limit: 500 });
-        setEntries(list.map((r) => ({
-          id: r.id, staffId: r.staffId, staffName: r.staff, staffRole: "",
-          date: r.date, shift: r.shift as ShiftId, unit: r.department ?? "—",
-          note: r.notes ?? "", createdBy: "", createdAt: 0,
-        } as RosterEntry)));
-      } catch (e) {
-        setLoadError(e instanceof ApiError ? e.message : "Could not load roster.");
-      } finally { setLoading(false); }
-    })();
-  }, []);
   const [tab, setTab] = useState<Tab>("today");
   const [week, setWeek] = useState(weekStart(todayISO()));
   const [unit, setUnit] = useState("all");
@@ -81,7 +75,7 @@ export default function DutyRoster() {
 
   const me = user?.id ?? "";
   const myName = user?.name ?? "Unknown user";
-  const canAssign = can("Roster", "create");
+  const canAssign = canView && can("Roster", "create");
   const canEdit = can("Roster", "edit");
   const canDelete = can("Roster", "delete");
 
@@ -99,72 +93,89 @@ export default function DutyRoster() {
     };
   }, []);
 
+  // Loads the week on screen, the week before it (for "Copy last week") and the days around today.
+  // Without Roster view a person gets their own shifts and who is on duty.
+  const latest = useRef(0);
+  const reload = useCallback(async () => {
+    const run = ++latest.current;
+    const now = todayISO();
+    const near = { from: addDaysISO(now, -7), to: addDaysISO(now, 70) };
+    try {
+      const lists = await Promise.all(
+        canView
+          ? [dutyRosterApi.list({ ...near, limit: 5000 }), dutyRosterApi.list({ from: addDaysISO(week, -7), to: addDaysISO(week, 6), limit: 5000 })]
+          : [dutyRosterApi.mine(near), dutyRosterApi.onDuty(now), dutyRosterApi.onDuty(addDaysISO(now, -1))]
+      );
+      if (run !== latest.current) return;
+      setEntries([...new Map(lists.flat().map((r) => [r.id, toEntry(r)])).values()]);
+      setLoadError("");
+    } catch (e) {
+      if (run === latest.current) setLoadError(e instanceof ApiError ? e.message : "Could not load the roster.");
+    } finally {
+      if (run === latest.current) setLoading(false);
+    }
+  }, [canView, week]);
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+
   const flash = (m: string) => {
     setNotice(m);
     window.setTimeout(() => setNotice(""), 3500);
   };
 
-  const commit = async (next: RosterEntry[]) => {
-    const d = diffById(entries, next, (a, b) => JSON.stringify(a) === JSON.stringify(b));
-    const describe = (x: RosterEntry) => `${x.staffName}, ${fmtDay(x.date)}: ${x.shift}${x.unit !== "—" ? ` (${x.unit})` : ""}`;
-    const payload = (x: RosterEntry) => ({ staffId: x.staffId, date: x.date, shift: x.shift, department: x.unit === "—" ? undefined : x.unit, notes: x.note || undefined });
+  // Both return an error message for the form to show, or null when it worked.
+  const save = async (made: RosterEntry[], replaceId?: string) => {
+    let message = "Shift saved.";
     try {
-      await Promise.all([
-        ...d.created.map((x) => dutyRosterApi.create(payload(x))),
-        ...d.updated.map((x) => {
-          const before = entries.find((old) => old.id === x.id);
-          if (before && before.staffId !== x.staffId) {
-            return dutyRosterApi.remove(x.id).then(() => dutyRosterApi.create(payload(x)));
-          }
-          return dutyRosterApi.update(x.id, { date: x.date, shift: x.shift, department: x.unit === "—" ? "" : x.unit, notes: x.note });
-        }),
-        ...d.deleted.map((x) => dutyRosterApi.remove(x.id)),
-      ]);
-      setEntries(next);
-      if (d.created.length === 1) logAudit({ action: "Create", module: "Duty roster", summary: `Rostered ${describe(d.created[0])}` });
-      else if (d.created.length > 1) logAudit({ action: "Create", module: "Duty roster", summary: `Assigned ${d.created.length} shifts to ${new Set(d.created.map((x) => x.staffId)).size} staff`, detail: d.created.slice(0, 15).map(describe).join("\n") });
-      d.updated.forEach((x) => logAudit({ action: "Update", module: "Duty roster", summary: `Changed shift: ${describe(x)}` }));
-      if (d.deleted.length) logAudit({ action: "Delete", module: "Duty roster", summary: `Removed ${d.deleted.length} shift${d.deleted.length === 1 ? "" : "s"}` });
-      setLoadError("");
-      return true;
+      if (replaceId) {
+        const { staffId: _, ...changes } = toInput(made[0]);
+        await dutyRosterApi.update(replaceId, changes);
+      } else {
+        const { created } = await dutyRosterApi.assign(made.map(toInput));
+        message = `${created} shift${created === 1 ? "" : "s"} assigned.`;
+      }
     } catch (e) {
-      setLoadError(e instanceof ApiError ? e.message : "Could not save roster changes to the database.");
-      return false;
+      return problem(e);
     }
-  };
-
-  const save = async (created: RosterEntry[], replaceId?: string) => {
-    const ok = await commit(replaceId ? entries.map((e) => (e.id === replaceId ? created[0] : e)) : [...entries, ...created]);
-    if (!ok) return;
     setForm(null);
-    flash(created.length === 1 ? "Shift saved to the database." : `${created.length} shifts assigned.`);
-    void dutyRosterApi.list({ limit: 500 }).then((list) => setEntries(list.map((r) => ({
-      id: r.id, staffId: r.staffId, staffName: r.staff, staffRole: "", date: r.date,
-      shift: r.shift as ShiftId, unit: r.department ?? "—", note: r.notes ?? "", createdBy: "", createdAt: 0,
-    } as RosterEntry))));
+    flash(message);
+    await reload();
+    return null;
   };
 
   const remove = async (entry: RosterEntry) => {
-    if (!window.confirm(`Remove ${entry.staffName}'s ${entry.shift} shift on ${fmtDay(entry.date)}?`)) return;
-    const ok = await commit(entries.filter((e) => e.id !== entry.id));
-    if (!ok) return;
+    if (!window.confirm(`Remove ${entry.staffName}'s ${entry.shift} shift on ${fmtDay(entry.date)}?`)) return null;
+    try {
+      await dutyRosterApi.remove(entry.id);
+    } catch (e) {
+      return problem(e);
+    }
     setForm(null);
-    flash("Shift removed from the database.");
+    flash("Shift removed.");
+    await reload();
+    return null;
   };
 
-  const copyPreviousWeek = () => {
+  const copyPreviousWeek = async () => {
     const from = addDaysISO(week, -7);
     const source = entries.filter((e) => e.date >= from && e.date < week);
+    const active = new Set(staff.map((s) => s.id));
     const add: RosterEntry[] = [];
     source.forEach((e) => {
       const date = addDaysISO(e.date, 7);
-      if (clashes([...entries, ...add], e.staffId, date, e.shift).block.length) return;
-      add.push({ ...e, id: uid(), date, createdBy: myName, createdAt: Date.now() });
+      if (date < todayISO() || !active.has(e.staffId) || clashes([...entries, ...add], e.staffId, date, e.shift).block.length) return;
+      add.push({ ...e, id: uid(), date });
     });
-    if (add.length === 0) return flash(source.length === 0 ? "Last week has no shifts to copy." : "Everything from last week is already on this week.");
+    if (add.length === 0) return flash(source.length === 0 ? "Last week has no shifts to copy." : "There is nothing left to copy. Past days are skipped.");
     if (!window.confirm(`Copy ${add.length} shift${add.length === 1 ? "" : "s"} from last week to this week?`)) return;
-    commit([...entries, ...add]);
-    flash(`${add.length} shifts copied.`);
+    try {
+      const { created } = await dutyRosterApi.assign(add.map(toInput));
+      flash(`${created} shift${created === 1 ? "" : "s"} copied.`);
+    } catch (e) {
+      return setLoadError(problem(e));
+    }
+    await reload();
   };
 
   const today = todayISO();
@@ -215,7 +226,7 @@ export default function DutyRoster() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div role="tablist" className="flex gap-1 border-b border-slate-200">
-          {TABS.map((t) => (
+          {TABS.filter((t) => canView || t.id !== "week").map((t) => (
             <button key={t.id} role="tab" aria-selected={tab === t.id} onClick={() => setTab(t.id)} className={`-mb-px border-b-2 px-4 py-2.5 text-sm font-medium ${tab === t.id ? "border-blue-600 text-blue-600" : "border-transparent text-slate-500 hover:text-slate-700"}`}>
               {t.label}
             </button>
@@ -236,6 +247,8 @@ export default function DutyRoster() {
         </div>
       </div>
 
+      {loading && <p className="text-sm text-slate-500">Loading the roster…</p>}
+      {loadError && <p role="alert" className="rounded-lg bg-rose-50 px-4 py-2 text-sm text-rose-700">{loadError}</p>}
       {notice && <p role="status" className="rounded-lg bg-slate-800 px-4 py-2 text-sm text-white">{notice}</p>}
 
       {tab === "today" && (
@@ -326,9 +339,9 @@ export default function DutyRoster() {
                       return (
                         <td key={d} className={`space-y-1 px-2 py-2 align-top ${d === today ? "bg-blue-50/30" : ""}`}>
                           {cell.map((e) => (
-                            <Chip key={e.id} entry={e} onClick={canEdit || canDelete ? () => setForm({ entry: e }) : undefined} />
+                            <Chip key={e.id} entry={e} onClick={(canEdit || canDelete) && e.date >= today ? () => setForm({ entry: e }) : undefined} />
                           ))}
-                          {cell.length === 0 && canAssign && (
+                          {cell.length === 0 && canAssign && d >= today && (
                             <button onClick={() => setForm({ entry: null, preset: { staffId: s.id, date: d } })} aria-label={`Assign shift to ${s.name} on ${fmtDay(d)}`} className="flex h-7 w-full items-center justify-center rounded-md text-slate-300 hover:bg-slate-50 hover:text-blue-600"><Plus size={14} /></button>
                           )}
                         </td>

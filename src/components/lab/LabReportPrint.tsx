@@ -40,11 +40,11 @@ export default function LabReportPrint({ order, onClose }: { order: LabOrder; on
         <div className="grid gap-x-8 gap-y-1 py-5 text-sm sm:grid-cols-2">
           <p><span className="text-slate-500">Patient: </span><span className="font-medium">{order.patient}</span></p>
           <p><span className="text-slate-500">Order no.: </span>{order.id}</p>
-          <p><span className="text-slate-500">Requested by: </span>{order.requestedBy}</p>
-          <p><span className="text-slate-500">Date requested: </span>{formatDate(order.date)}</p>
+          <p><span className="text-slate-500">Requested by: </span>{order.requestedBy ?? "—"}</p>
+          <p><span className="text-slate-500">Date requested: </span>{formatDate(order.orderedAt.slice(0, 10))}</p>
           <p><span className="text-slate-500">Priority: </span>{order.priority}</p>
-          {order.reportedOn && <p><span className="text-slate-500">Date reported: </span>{formatDate(order.reportedOn)}</p>}
-          {order.clinicalNote && <p className="sm:col-span-2"><span className="text-slate-500">Clinical note: </span>{order.clinicalNote}</p>}
+          {order.resultedAt && <p><span className="text-slate-500">Date reported: </span>{formatDate(order.resultedAt.slice(0, 10))}</p>}
+          {order.clinicalNotes && <p className="sm:col-span-2"><span className="text-slate-500">Clinical note: </span>{order.clinicalNotes}</p>}
         </div>
 
         <table className="w-full text-left text-sm">
@@ -65,7 +65,7 @@ export default function LabReportPrint({ order, onClose }: { order: LabOrder; on
                   <td className="px-3 py-2">{t.name}</td>
                   <td className={`px-3 py-2 ${abnormal ? "font-bold" : ""}`}>{t.result ?? "—"}</td>
                   <td className="px-3 py-2 text-slate-600">{t.unit ?? ""}</td>
-                  <td className="px-3 py-2 text-slate-600">{t.range ?? ""}</td>
+                  <td className="px-3 py-2 text-slate-600">{t.referenceRange ?? ""}</td>
                   <td className={`px-3 py-2 ${abnormal ? "font-bold" : "text-slate-600"}`}>{t.flag ?? ""}</td>
                 </tr>
               );

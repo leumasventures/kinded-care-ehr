@@ -1,55 +1,37 @@
-import { addDaysISO, todayISO } from "./billing";
-import { defaultPriceList } from "./pricing";
-
-export const LAB_STATUSES = ["Pending", "Sample collected", "Processing", "Ready", "Cancelled"] as const;
+// Laboratory orders, exactly as the server sends them.
+export const LAB_STATUSES = ["Ordered", "Collected", "Resulted", "Cancelled"] as const;
 export type LabStatus = (typeof LAB_STATUSES)[number];
+export const STATUS_LABEL: Record<LabStatus, string> = { Ordered: "Awaiting sample", Collected: "Sample collected", Resulted: "Results ready", Cancelled: "Cancelled" };
 
-export type Priority = "Routine" | "Urgent";
+export type Priority = "Routine" | "Urgent" | "Stat";
 
-export const FLAGS = ["Normal", "High", "Low", "Abnormal", "Critical"] as const;
+export const FLAGS = ["Normal", "Low", "High", "Critical"] as const;
 export type Flag = (typeof FLAGS)[number];
 
 export interface LabTest {
-  id: string;
+  id: number; // the line on the order
+  code?: string;
   name: string;
-  price: number; // ₦ at the time of ordering
-  result?: string;
-  unit?: string;
-  range?: string; // reference range as used by your lab
-  flag?: Flag;
+  result?: string | null; // results are only sent when one order is opened
+  unit?: string | null;
+  referenceRange?: string | null;
+  flag?: Flag | null;
 }
 
 export interface LabOrder {
   id: string;
-  patientId: string; // registered patient (hms_patients)
+  patientId: string;
   patient: string;
-  requestedBy: string;
-  date: string; // YYYY-MM-DD
   priority: Priority;
   status: LabStatus;
+  orderedBy?: string | null; // who entered the order
+  requestedBy?: string | null; // the doctor who asked for it
+  appointmentId?: string | null; // set when ordered from a consultation
+  orderedAt: string;
+  resultedAt?: string | null;
+  reviewedAt?: string | null;
+  critical: boolean;
+  charged: number; // what was put on the bill
+  clinicalNotes?: string | null;
   tests: LabTest[];
-  clinicalNote?: string;
-  reportedOn?: string;
-  appointmentId?: string; // set when the doctor ordered it from a consultation
 }
-
-export const orderTotal = (o: LabOrder) => o.tests.reduce((s, t) => s + t.price, 0);
-
-export function nextLabId(list: LabOrder[]) {
-  const max = list.reduce((m, o) => Math.max(m, parseInt(o.id.replace(/\D/g, ""), 10) || 0), 500);
-  return `L-${max + 1}`;
-}
-
-const testId = () => Math.random().toString(36).slice(2, 10);
-const priceOf = (name: string) => defaultPriceList.find((p) => p.name === name)?.price ?? 0;
-const t = (name: string, extra: Partial<LabTest> = {}): LabTest => ({ id: testId(), name, price: priceOf(name), ...extra });
-const day = (offset: number) => addDaysISO(todayISO(), offset);
-
-// Mock seed data (dates relative to today). Replace with a services/ call when the backend is ready.
-export const seedLabOrders: LabOrder[] = [];
-
-/** Live data (survives reloads). Pages read this instead of the demo seed. */
-export const loadLabOrders = (): any[] => []; // database only — use services/* => seedLabOrders);
-
-// Leftover helpers from the old demo data; kept referenced so the build does not flag them.
-void [t, day];

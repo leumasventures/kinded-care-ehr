@@ -135,6 +135,8 @@ export default function ConsultationNote({
           priority: priority === "Urgent" ? "Urgent" : "Routine",
           clinicalNotes: v.diagnosis.trim() || v.complaint.trim() || undefined,
           testIds: chosenTests.map((p) => String(p.id)),
+          appointmentId: appointment.id,
+          requestedBy: appointment.doctor,
         });
         placed.current.push(labLine);
         setLabPicked([]); // so trying again after a later failure can't order the same tests twice

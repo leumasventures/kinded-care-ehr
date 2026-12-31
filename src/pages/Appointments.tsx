@@ -5,7 +5,7 @@ import { CalendarCheck, ChevronLeft, ChevronRight, FileText, FolderOpen, HeartPu
 import { useAuth } from "../context/AuthContext";
 import ConsultationNote from "../components/patients/ConsultationNote";
 import TriageForm from "../components/patients/TriageForm";
-import { loadLabOrders } from "../types/laboratory";
+import { laboratoryApi } from "../services/laboratory";
 import { triageApi } from "../services/triage";
 import { clinicalNotesApi } from "../services/clinicalNotes";
 import PatientPicker from "../components/patients/PatientPicker";
@@ -193,6 +193,13 @@ export default function Appointments() {
   useEffect(() => {
     clinicalNotesApi.notedAppointments().then((ids) => setNoted(new Set(ids))).catch(() => setNoted(new Set()));
   }, [noteTick]);
+  // Lab orders raised from each visit, so the doctor can see when results are back.
+  const [labsByVisit, setLabsByVisit] = useState(new Map<string, { open: number; ready: number; critical: number }>());
+  const seesLab = can("Laboratory", "view");
+  useEffect(() => {
+    if (!seesLab) return;
+    laboratoryApi.visits().then((v) => setLabsByVisit(new Map(v.map((x) => [x.appointmentId, x])))).catch(() => setLabsByVisit(new Map()));
+  }, [noteTick, seesLab]);
   const [flash, setFlash] = useState("");
   const today = todayISO();
   const [appointments, setAppointments] = useState<Appointment[]>([]);
@@ -311,19 +318,6 @@ export default function Appointments() {
   };
 
   const nowTime = nowHHmm();
-  // Visits that already have a consultation note (re-read after each save).
-  // Lab orders raised from each visit, so the doctor can see when results are back.
-  const labsByVisit = useMemo(() => {
-    const m = new Map<string, { open: number; ready: number }>();
-    for (const o of loadLabOrders()) {
-      if (!o.appointmentId || o.status === "Cancelled") continue;
-      const x = m.get(o.appointmentId) ?? { open: 0, ready: 0 };
-      if (o.status === "Ready") x.ready++;
-      else x.open++;
-      m.set(o.appointmentId, x);
-    }
-    return m;
-  }, [noteTick]); // eslint-disable-line react-hooks/exhaustive-deps
   const triageTarget = triageFor ? appointments.find((a) => a.id === triageFor) : undefined;
   const noteTarget = noteFor ? appointments.find((a) => a.id === noteFor) : undefined;
 
@@ -460,6 +454,7 @@ export default function Appointments() {
                       {labsByVisit.get(a.id) && (
                         <p className="mt-0.5 text-xs">
                           {labsByVisit.get(a.id)!.ready > 0 && <span className="mr-2 rounded bg-emerald-50 px-1.5 py-0.5 text-emerald-700">Lab results ready</span>}
+                          {labsByVisit.get(a.id)!.critical > 0 && <span className="mr-2 rounded bg-rose-600 px-1.5 py-0.5 text-white">Critical result</span>}
                           {labsByVisit.get(a.id)!.open > 0 && <span className="rounded bg-sky-50 px-1.5 py-0.5 text-sky-700">Lab pending</span>}
                         </p>
                       )}
