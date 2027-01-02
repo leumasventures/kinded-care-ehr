@@ -5,6 +5,7 @@ import { logAudit } from "../../services/audit";
 import { refreshSettings } from "../../services/hospital";
 import { priceListApi } from "../../services/priceList";
 import Header from "./Header";
+import IdleSignOut from "./IdleSignOut";
 import { EmergencyBanner } from "./EmergencyAccess";
 
 export default function AppLayout() {
@@ -39,6 +40,7 @@ export default function AppLayout() {
         <EmergencyBanner />
         <Header onMenuClick={() => setSidebarOpen(true)} />
         <main className="flex-1 overflow-y-auto p-4 sm:p-6">
+          {ready && <IdleSignOut />}
           {ready ? <Outlet /> : <p className="text-sm text-slate-500">Loading…</p>}
         </main>
       </div>

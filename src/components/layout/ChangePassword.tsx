@@ -1,4 +1,5 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
+import { api } from "../../services/api";
 import { Loader2, LogOut } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
 import { useHospital } from "../../services/hospital";
@@ -14,6 +15,11 @@ export default function ChangePassword() {
   const [again, setAgain] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+
+  const [minLength, setMinLength] = useState<number | null>(null);
+  useEffect(() => {
+    api.get<{ minPasswordLength: number }>("/auth/policy").then((p) => setMinLength(p.minPasswordLength)).catch(() => undefined);
+  }, []);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -44,7 +50,7 @@ export default function ChangePassword() {
           <label className="block text-sm">
             <span className="mb-1 block text-slate-600">New password</span>
             <input type="password" className={inputClass} value={next} onChange={(e) => setNext(e.target.value)} autoComplete="new-password" required />
-            <span className="mt-1 block text-xs text-slate-400">At least 10 characters, with letters and numbers. Don't use your name or email, or a common password.</span>
+            <span className="mt-1 block text-xs text-slate-400">{minLength ? `At least ${minLength} characters, with` : "Use"} letters and numbers. Don't use your name or email, or a common password.</span>
           </label>
           <label className="block text-sm">
             <span className="mb-1 block text-slate-600">New password again</span>

@@ -2,7 +2,7 @@ import { useState, type FormEvent, type KeyboardEvent } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { AlertTriangle, Eye, EyeOff, Loader2 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
-import { useHospital } from "../services/hospital";
+import { useHospital, IDLE_NOTICE_KEY } from "../services/hospital";
 
 const inputClass =
   "w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500";
@@ -39,6 +39,12 @@ export default function Login() {
   const [capsLock, setCapsLock] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  let idleMins: string | null = null;
+  try {
+    idleMins = sessionStorage.getItem(IDLE_NOTICE_KEY);
+  } catch {
+    /* storage blocked */
+  }
 
   if (!ready) return <div className="flex min-h-screen items-center justify-center text-sm text-slate-400">Loading...</div>;
   if (user) return <Navigate to={from} replace />;
@@ -53,6 +59,11 @@ export default function Login() {
     setLoading(true);
     try {
       await login(email, password);
+      try {
+        sessionStorage.removeItem(IDLE_NOTICE_KEY);
+      } catch {
+        /* nothing was stored */
+      }
       writeStored(EMAIL_KEY, remember ? email.trim() : null);
       navigate(from, { replace: true });
     } catch (err) {
@@ -75,7 +86,8 @@ export default function Login() {
         </div>
 
         <form onSubmit={onSubmit} className="space-y-4 rounded-xl border border-slate-200 bg-white p-6">
-          {redirected && !error && <p className="rounded-lg bg-blue-50 px-3 py-2 text-sm text-blue-700">Please sign in to continue.</p>}
+          {idleMins && !error && <p role="status" className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">You were signed out after {idleMins} minutes without activity.</p>}
+          {redirected && !idleMins && !error && <p className="rounded-lg bg-blue-50 px-3 py-2 text-sm text-blue-700">Please sign in to continue.</p>}
 
           <label className="block text-sm">
             <span className="mb-1 block text-slate-600">Email</span>

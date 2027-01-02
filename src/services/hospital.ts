@@ -6,10 +6,14 @@ import { HOSPITAL, HOSPITAL_DEFAULTS } from "../types/billing";
 import type { AppSettings, HospitalProfile } from "./settings";
 
 let billing = { invoiceDueDays: 14, vatPercent: 0, invoiceFooter: "" };
+let timeoutMins = 30;
 let snapshot: HospitalProfile = { ...HOSPITAL };
 const listeners = new Set<() => void>();
 
 export const billingDefaults = () => billing;
+export const sessionTimeoutMins = () => timeoutMins;
+/** Set when someone is signed out for being idle, so the sign-in screen can say why. */
+export const IDLE_NOTICE_KEY = "hms_idle";
 
 export function applySettings(s: { hospital: HospitalProfile } & Partial<AppSettings>) {
   for (const k of ["name", "address", "phone", "email"] as const) HOSPITAL[k] = s.hospital[k]?.trim() || HOSPITAL_DEFAULTS[k];
@@ -18,6 +22,7 @@ export function applySettings(s: { hospital: HospitalProfile } & Partial<AppSett
     vatPercent: s.vatPercent ?? billing.vatPercent,
     invoiceFooter: s.invoiceFooter ?? billing.invoiceFooter,
   };
+  timeoutMins = s.sessionTimeoutMins || timeoutMins;
   document.title = HOSPITAL.name;
   if (JSON.stringify(snapshot) !== JSON.stringify(HOSPITAL)) {
     snapshot = { ...HOSPITAL };

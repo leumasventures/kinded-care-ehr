@@ -163,7 +163,7 @@ export default function Settings() {
           </div>
         </Section>
 
-        <Section title="Notifications" hint="Saved, but the app does not send these alerts yet.">
+        <Section title="Notifications" hint="What the bell at the top shows. Alerts appear in the app only; no email or text messages are sent. Critical lab results always show.">
           <div className="space-y-3 p-5">
             {notifyRows.map(([key, label]) => (
               <label key={key} className="flex items-center gap-3 text-sm text-slate-700">
@@ -172,7 +172,7 @@ export default function Settings() {
               </label>
             ))}
             <div className="max-w-xs pt-2">
-              <Field label="Low stock threshold (units)" hint="Pharmacy items at or below this are flagged.">
+              <Field label="Low stock threshold (units)" hint="The bell uses this for drugs with no reorder level of their own.">
                 <input type="number" min={0} className={inputClass} value={Number.isNaN(form.lowStockThreshold) ? "" : form.lowStockThreshold} onChange={(e) => setNum("lowStockThreshold", e.target.value)} disabled={!form.notify.lowStock} />
               </Field>
             </div>
@@ -184,7 +184,7 @@ export default function Settings() {
             <Field label="Sign out after inactivity (minutes)"><input type="number" min={5} className={inputClass} value={Number.isNaN(form.sessionTimeoutMins) ? "" : form.sessionTimeoutMins} onChange={(e) => setNum("sessionTimeoutMins", e.target.value)} /></Field>
             <Field label="Minimum password length"><input type="number" min={8} className={inputClass} value={Number.isNaN(form.minPasswordLength) ? "" : form.minPasswordLength} onChange={(e) => setNum("minPasswordLength", e.target.value)} /></Field>
           </div>
-          <p className="border-t border-slate-100 px-5 py-3 text-xs text-slate-400">Saved, but not applied yet: the server still uses its own sign-out time and password length.</p>
+          <p className="border-t border-slate-100 px-5 py-3 text-xs text-slate-400">Applies to everyone. The password length is checked the next time a password is chosen.</p>
         </Section>
       </fieldset>
 
