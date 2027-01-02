@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useAuth } from "../../context/AuthContext";
 import { emptyAccounts, type AccountsData, type Txn } from "../../types/accounts";
-import { ledgerApi } from "../../services/ledger";
+import { ledgerApi, type BillingPosting } from "../../services/ledger";
 import { ApiError } from "../../services/api";
 
 const message = (e: unknown) => (e instanceof ApiError ? e.message : "Couldn't reach the server. Check your connection and try again.");
@@ -9,6 +9,7 @@ const message = (e: unknown) => (e instanceof ApiError ? e.message : "Couldn't r
 export function useLedger() {
   const { user, can: canPerm } = useAuth();
   const [data, setData] = useState<AccountsData>(emptyAccounts);
+  const [posting, setPosting] = useState<BillingPosting>({ map: {}, waiting: [] });
   const [balances, setBalances] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState(0);
@@ -16,7 +17,8 @@ export function useLedger() {
 
   const reload = useCallback(async () => {
     try {
-      const [accounts, txns, employees, runs] = await Promise.all([ledgerApi.accounts(), ledgerApi.transactions(), ledgerApi.employees(), ledgerApi.runs()]);
+      const [accounts, txns, employees, runs, billing] = await Promise.all([ledgerApi.accounts(), ledgerApi.transactions(), ledgerApi.employees(), ledgerApi.runs(), ledgerApi.billingPosting()]);
+      setPosting(billing);
       setData({ accounts, txns, employees, runs });
       setBalances(Object.fromEntries(accounts.map((a) => [a.id, a.balance])));
       setError("");
@@ -49,6 +51,7 @@ export function useLedger() {
 
   return {
     data,
+    posting,
     save,
     busy: pending > 0,
     txns,

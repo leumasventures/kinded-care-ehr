@@ -15,6 +15,8 @@ export type NewTxn = {
   toAccountId?: string;
 };
 type Payment = { accountId: string; date: string };
+export type WaitingPayment = { paymentId: number; invoice: string; patient: string; date: string; amount: number; method: string; reference: string; problem: string | null };
+export type BillingPosting = { map: Record<string, string>; waiting: WaitingPayment[] };
 
 /** Money accounts, the ledger and payroll live in the hospital database. The server checks each step and writes the audit log. */
 export const ledgerApi = {
@@ -24,6 +26,10 @@ export const ledgerApi = {
   transactions: async () => (await api.get<{ txns: Txn[] }>("/accounts/transactions?limit=2000")).txns,
   addTxn: (data: NewTxn) => api.post("/accounts/transactions", data),
   voidTxn: (id: string, reason: string) => api.post(`/accounts/transactions/${id}/void`, { reason }),
+  billingPosting: () => api.get<BillingPosting>("/accounts/billing-posting"),
+  chooseBillingAccounts: (map: Record<string, string>) => api.put("/accounts/billing-posting", { map }),
+  postPayments: (paymentIds: number[]) => api.post("/accounts/billing-posting/post", { paymentIds }),
+  markPayments: (paymentIds: number[]) => api.post("/accounts/billing-posting/mark", { paymentIds }),
   employees: async () => (await api.get<{ employees: Employee[] }>("/accounts/employees")).employees,
   addEmployee: (data: NewEmployee) => api.post("/accounts/employees", data),
   updateEmployee: (id: string, data: Partial<NewEmployee>) => api.put(`/accounts/employees/${id}`, data),

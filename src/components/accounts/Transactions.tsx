@@ -143,6 +143,7 @@ function VoidDialog({ txn, ledger, onClose }: { txn: Txn; ledger: Ledger; onClos
         <p className="text-slate-600">
           {formatDate(txn.date)} · {txn.description} · <span className="font-medium">{formatNaira(txn.amount)}</span>. The entry stays in the ledger marked void and stops counting toward balances.
         </p>
+        {txn.source === "billing" && <p className="text-sm text-slate-600">The payment stays on the patient's invoice. It goes back to the list of payments not yet in Accounts.</p>}
         <Field label="Reason (required)"><input className={inputClass} value={reason} onChange={(e) => setReason(e.target.value)} autoFocus /></Field>
         {error && <p role="alert" className="text-rose-600">{error}</p>}
         <div className="flex justify-end gap-3">
@@ -304,7 +305,7 @@ export default function Transactions({ ledger }: { ledger: Ledger }) {
                   {t.source === "billing" ? "From Billing" : t.source === "payroll" ? `Payroll · ${t.recordedBy}` : t.recordedBy}
                 </td>
                 <td className="px-5 py-3 text-right">
-                  {t.source === "manual" && !t.voided && can.remove && (
+                  {t.source !== "payroll" && !t.voided && can.remove && (
                     <button onClick={() => setVoiding(t)} title="Void" aria-label={`Void ${t.description}`} className="rounded-md p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"><Ban size={15} /></button>
                   )}
                 </td>

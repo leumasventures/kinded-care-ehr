@@ -5,6 +5,7 @@ import { useLedger, type Ledger } from "../components/accounts/useLedger";
 import Transactions from "../components/accounts/Transactions";
 import MoneyAccounts from "../components/accounts/MoneyAccounts";
 import Payroll from "../components/accounts/Payroll";
+import { BillingAccounts, WaitingPayments } from "../components/accounts/PatientPayments";
 
 type Tab = "overview" | "transactions" | "accounts" | "payroll";
 const TABS: { id: Tab; label: string }[] = [
@@ -166,13 +167,20 @@ export default function Accounts() {
       {ledger.loading && <p className="text-sm text-slate-500">Loading accounts…</p>}
       {ledger.error && <p role="alert" className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{ledger.error} What you see may be incomplete.</p>}
 
+      <WaitingPayments ledger={ledger} onChooseAccounts={() => setTab("accounts")} />
+
       {tab === "overview" && <Overview ledger={ledger} />}
       {tab === "transactions" && <Transactions ledger={ledger} />}
-      {tab === "accounts" && <MoneyAccounts ledger={ledger} />}
+      {tab === "accounts" && (
+        <>
+          <MoneyAccounts ledger={ledger} />
+          <BillingAccounts ledger={ledger} />
+        </>
+      )}
       {tab === "payroll" && <Payroll ledger={ledger} />}
 
       <p className="text-xs text-slate-400">
-        Patient payments recorded in Billing are not added here automatically. Figures are for management use and are not a substitute for audited accounts.
+        Payments taken in Billing are added here when an account is chosen for the payment method. Figures are for management use and are not a substitute for audited accounts.
       </p>
     </div>
   );
